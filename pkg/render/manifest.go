@@ -46,9 +46,41 @@ type Manifest struct {
 	// written.
 	Bindings []Binding
 
+	// Annotations are the manifest's metadata.annotations.
+	Annotations map[string]string
+
+	// DeletionPolicy is what happens to the resource's object when the
+	// manifest is removed, from the DeletionPolicyAnnotation.
+	DeletionPolicy DeletionPolicy
+
 	// Source is where the manifest starts, as file:line.
 	Source string
 }
+
+// DeletionPolicyAnnotation sets a resource's deletion policy:
+//
+//	metadata:
+//	  name: logs
+//	  annotations:
+//	    fleetrd.com/deletion-policy: Retain
+//
+// The policy is recorded when the resource is applied, and acts when the
+// manifest is later removed. So to keep an object, apply the annotation
+// first, then remove the manifest.
+const DeletionPolicyAnnotation = "fleetrd.com/deletion-policy"
+
+// DeletionPolicy is what happens to a resource's object when its manifest
+// is removed.
+type DeletionPolicy string
+
+const (
+	// DeletionPolicyDelete deletes the object. It is the default.
+	DeletionPolicyDelete DeletionPolicy = "Delete"
+
+	// DeletionPolicyRetain leaves the object in place, and fleetrd stops
+	// managing it.
+	DeletionPolicyRetain DeletionPolicy = "Retain"
+)
 
 // Binding sets a field of a resource's configuration to the value of a
 // field of another resource's state, such as a role's ARN, known once
@@ -231,6 +263,16 @@ func manifestFrom(data any) (Manifest, error) {
 	if !namePattern.MatchString(m.Name) || len(m.Name) > 253 {
 		return Manifest{}, fmt.Errorf("metadata.name %q must be a DNS subdomain name: lowercase letters, digits, '-' and '.'", m.Name)
 	}
+	if _, err := stringMap(meta["labels"], "metadata.labels"); err != nil {
+		return Manifest{}, err
+	}
+	var err error
+	if m.Annotations, err = stringMap(meta["annotations"], "metadata.annotations"); err != nil {
+		return Manifest{}, err
+	}
+	if m.DeletionPolicy, err = deletionPolicy(m.Annotations); err != nil {
+		return Manifest{}, err
+	}
 	switch spec := top["spec"].(type) {
 	case nil:
 		m.Spec = map[string]any{}
@@ -244,12 +286,51 @@ func manifestFrom(data any) (Manifest, error) {
 	}
 	if b, ok := m.Spec[schema.BindingsField]; ok {
 		delete(m.Spec, schema.BindingsField)
-		var err error
 		if m.Bindings, err = parseBindings(b, m.APIVersion); err != nil {
 			return Manifest{}, err
 		}
 	}
 	return m, nil
+}
+
+// stringMap reads a mapping of strings to strings, or nothing.
+func stringMap(data any, at string) (map[string]string, error) {
+	if data == nil {
+		return nil, nil
+	}
+	in, ok := data.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("%s must be a mapping", at)
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s[%q] must be a string; quote it", at, k)
+		}
+		out[k] = s
+	}
+	return out, nil
+}
+
+// deletionPolicy reads the deletion policy from annotations, and rejects
+// any other annotation in fleetrd's domain, which is likely a typo.
+func deletionPolicy(annotations map[string]string) (DeletionPolicy, error) {
+	for k := range annotations {
+		if strings.HasPrefix(k, "fleetrd.com/") && k != DeletionPolicyAnnotation {
+			return "", fmt.Errorf("metadata.annotations: unknown annotation %q; fleetrd reads %s", k, DeletionPolicyAnnotation)
+		}
+	}
+	v, ok := annotations[DeletionPolicyAnnotation]
+	if !ok {
+		return DeletionPolicyDelete, nil
+	}
+	switch p := DeletionPolicy(v); p {
+	case DeletionPolicyDelete, DeletionPolicyRetain:
+		return p, nil
+	}
+	return "", fmt.Errorf("metadata.annotations[%q]: %q isn't a deletion policy; use %s or %s",
+		DeletionPolicyAnnotation, v, DeletionPolicyDelete, DeletionPolicyRetain)
 }
 
 func parseBindings(data any, apiVersion string) ([]Binding, error) {

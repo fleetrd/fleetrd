@@ -56,7 +56,9 @@ spec:
 ---
 apiVersion: s3.other.fleetrd.com/v1alpha1
 kind: Bucket
-metadata: {name: logs}
+metadata:
+  name: logs
+  annotations: {fleetrd.com/deletion-policy: Retain}
 spec:
   name: logs
   bindings:
@@ -102,6 +104,9 @@ spec:
 	}
 	if b := rev.Resources["Bucket.s3.other/logs"]; b.Config.Attr("owner").IsKnown() || b.Config.Attr("name").AsString() != "logs" {
 		t.Errorf("bucket config = %v", b.Config)
+	}
+	if !rev.Resources["Bucket.s3.other/logs"].Retain || p.Retain {
+		t.Errorf("only the bucket's deletion policy is Retain")
 	}
 }
 

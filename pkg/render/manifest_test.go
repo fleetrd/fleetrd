@@ -171,3 +171,35 @@ func TestParseBindingErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestDeletionPolicy(t *testing.T) {
+	head := "apiVersion: mock.fleetrd.com/v1alpha1\nkind: Thing\n"
+	for meta, want := range map[string]DeletionPolicy{
+		"{name: a}": DeletionPolicyDelete,
+		"{name: a, labels: {team: core}, annotations: {note: hi}}":                     DeletionPolicyDelete,
+		"{name: a, annotations: {fleetrd.com/deletion-policy: Delete}}":                DeletionPolicyDelete,
+		"{name: a, annotations: {fleetrd.com/deletion-policy: Retain, other.io/x: y}}": DeletionPolicyRetain,
+	} {
+		ms, err := Parse(strings.NewReader(head+"metadata: "+meta+"\n"), "x.yaml")
+		if err != nil {
+			t.Errorf("%s: %v", meta, err)
+			continue
+		}
+		if got := ms[0].DeletionPolicy; got != want {
+			t.Errorf("%s: deletion policy %q, want %q", meta, got, want)
+		}
+	}
+
+	for meta, want := range map[string]string{
+		"{name: a, annotations: [x]}":                                   "metadata.annotations must be a mapping",
+		"{name: a, labels: x}":                                          "metadata.labels must be a mapping",
+		"{name: a, annotations: {fleetrd.com/deletion-policy: true}}":   `metadata.annotations["fleetrd.com/deletion-policy"] must be a string; quote it`,
+		"{name: a, annotations: {fleetrd.com/deletion-policy: retain}}": `metadata.annotations["fleetrd.com/deletion-policy"]: "retain" isn't a deletion policy; use Delete or Retain`,
+		"{name: a, annotations: {fleetrd.com/deletion-polcy: Retain}}":  `metadata.annotations: unknown annotation "fleetrd.com/deletion-polcy"; fleetrd reads fleetrd.com/deletion-policy`,
+	} {
+		_, err := Parse(strings.NewReader(head+"metadata: "+meta+"\n"), "x.yaml")
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want an error containing %q", meta, err, want)
+		}
+	}
+}

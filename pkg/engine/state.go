@@ -35,7 +35,8 @@ type ResourceState struct {
 	DependsOn []string
 
 	// Retain keeps the object in place when its manifest is removed:
-	// fleetrd forgets it rather than deleting it.
+	// fleetrd forgets it rather than deleting it. It is the Retain of the
+	// revision's resource as last applied.
 	Retain bool
 }
 

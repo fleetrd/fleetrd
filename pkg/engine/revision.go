@@ -38,6 +38,11 @@ type Resource struct {
 
 	// Bindings are in the order the manifest lists them.
 	Bindings []Binding
+
+	// Retain is set by the manifest's deletion policy annotation. It is
+	// recorded with the resource's state when it is applied, and keeps the
+	// object in place if the manifest is later removed.
+	Retain bool
 }
 
 // Binding sets a field of a resource's configuration to the value of a
@@ -91,7 +96,10 @@ func NewRevision(manifests []render.Manifest, schemaOf SchemaFunc) (*Revision, e
 			errs = append(errs, specError(m.Source, addr, err))
 			continue
 		}
-		r := &Resource{Address: addr, Type: typeName, Name: m.Name, Source: m.Source, Schema: s, Config: cfg}
+		r := &Resource{
+			Address: addr, Type: typeName, Name: m.Name, Source: m.Source, Schema: s, Config: cfg,
+			Retain: m.DeletionPolicy == render.DeletionPolicyRetain,
+		}
 		rev.Resources[addr] = r
 		rev.Graph.Add(addr)
 		entries = append(entries, entry{m, r})
