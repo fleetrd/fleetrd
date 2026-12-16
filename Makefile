@@ -38,6 +38,7 @@ generate:
 fuzz:
 	$(GO) test ./pkg/value -run='^$$' -fuzz='^FuzzRoundTrip$$' -fuzztime=$(FUZZTIME)
 	$(GO) test ./pkg/value -run='^$$' -fuzz='^FuzzUnmarshal$$' -fuzztime=$(FUZZTIME)
+	$(GO) test ./pkg/value -run='^$$' -fuzz='^FuzzParsePath$$' -fuzztime=$(FUZZTIME)
 
 # Rewrites golden files from current output. Review the diff before
 # committing: a changed golden file is a bug until shown otherwise.

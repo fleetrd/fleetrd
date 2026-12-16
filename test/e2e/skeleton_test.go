@@ -80,6 +80,10 @@ func TestPlanLocal(t *testing.T) {
 		{"wrong type", []string{"plan", "--local", manifest("  name: a\n  size: big\n")}, "spec.size: expected a number"},
 		{"unknown provider", []string{"plan", "--local", "--provider", "mock=/nonexistent/provider", example}, "/nonexistent/provider"},
 		{"bad provider flag", []string{"plan", "--local", "--provider", "mock", example}, "want name=path"},
+		{"binding cycle", []string{"plan", "--local", manifest("  name: a\n  bindings:\n    - field: tags.self\n      from: {kind: Thing, name: t, field: id}\n")},
+			"dependency cycle: Thing.mock/t depends on itself"},
+		{"binding to nothing", []string{"plan", "--local", manifest("  name: a\n  bindings:\n    - field: tags.x\n      from: {kind: Thing, name: ghost, field: id}\n")},
+			"spec.bindings[0]: from: there is no Thing.mock/ghost in this revision"},
 	}
 	for _, f := range failures {
 		t.Run(f.name, func(t *testing.T) {

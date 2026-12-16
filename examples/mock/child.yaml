@@ -1,0 +1,17 @@
+# A second thing that takes a value from the first. Its parent tag is the
+# example thing's ID, which the mock cloud assigns when it creates it, so
+# fleetrd orders the example first and the tag is known only after apply.
+apiVersion: mock.fleetrd.com/v1alpha1
+kind: Thing
+metadata:
+  name: child
+spec:
+  name: child-thing
+  tags:
+    env: dev
+  bindings:
+    - field: tags.parent
+      from:
+        kind: Thing
+        name: example
+        field: id

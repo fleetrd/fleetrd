@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/fleetrd/fleetrd/pkg/diff"
+	"github.com/fleetrd/fleetrd/pkg/engine"
 	"github.com/fleetrd/fleetrd/pkg/providerhost"
 	"github.com/fleetrd/fleetrd/pkg/render"
 	"github.com/fleetrd/fleetrd/pkg/schema"
@@ -63,7 +64,8 @@ binary or on PATH. Use --provider mock=/path/to/binary to choose another.`,
 }
 
 // planLocal plans every manifest at path against providers run as local
-// subprocesses. With no recorded state, every resource is new.
+// subprocesses. With no recorded state, every resource is new, and every
+// value a binding takes from another resource is known only after apply.
 func planLocal(ctx context.Context, path string, opts planOptions, stderr io.Writer) ([]diff.Change, error) {
 	manifests, err := render.Load(path)
 	if err != nil {
@@ -73,75 +75,80 @@ func planLocal(ctx context.Context, path string, opts planOptions, stderr io.Wri
 	if err != nil {
 		return nil, err
 	}
-	byProvider := map[string][]render.Manifest{}
+
+	// Start every provider the manifests use, to learn their schemas.
+	clients := map[string]*providerhost.Client{}
+	defer func() {
+		for _, c := range clients {
+			c.Close()
+		}
+	}()
+	schemas := map[string]*schema.Provider{}
 	for _, m := range manifests {
 		typeName, _ := m.TypeName() // Load validated it
 		name := providerName(typeName)
-		byProvider[name] = append(byProvider[name], m)
-	}
-
-	var changes []diff.Change
-	for _, name := range slices.Sorted(maps.Keys(byProvider)) {
+		if _, ok := clients[name]; ok {
+			continue
+		}
 		bin, err := findProvider(name, overrides)
 		if err != nil {
 			return nil, err
 		}
-		c, err := planWithProvider(ctx, name, bin, byProvider[name], stderr)
+		c, err := providerhost.Start(ctx, bin, providerhost.StartOptions{Stderr: stderr})
 		if err != nil {
 			return nil, err
 		}
-		changes = append(changes, c...)
+		clients[name] = c
+		if schemas[name], err = c.Schemas(ctx); err != nil {
+			return nil, err
+		}
 	}
-	slices.SortFunc(changes, func(a, b diff.Change) int { return strings.Compare(a.Address, b.Address) })
-	return changes, nil
-}
-
-func planWithProvider(ctx context.Context, name, bin string, manifests []render.Manifest, stderr io.Writer) ([]diff.Change, error) {
-	client, err := providerhost.Start(ctx, bin, providerhost.StartOptions{Stderr: stderr})
-	if err != nil {
-		return nil, err
-	}
-	defer client.Close()
-
-	schemas, err := client.Schemas(ctx)
-	if err != nil {
-		return nil, err
-	}
-	const configID = "local"
-	warnings, err := client.Configure(ctx, configID, value.NullVal(configType(schemas)))
-	if err != nil {
-		return nil, fmt.Errorf("configuring provider %s: %w", name, err)
-	}
-	report(stderr, "provider "+name, warnings)
-
-	var changes []diff.Change
-	for _, m := range manifests {
-		typeName, _ := m.TypeName()
-		s, ok := schemas.Resources[typeName]
+	rev, err := engine.NewRevision(manifests, func(typeName string) (*schema.Schema, error) {
+		name := providerName(typeName)
+		s, ok := schemas[name].Resources[typeName]
 		if !ok {
-			return nil, fmt.Errorf("%s: provider %s has no resource type %s; it serves %s",
-				m.Source, name, typeName, strings.Join(slices.Sorted(maps.Keys(schemas.Resources)), ", "))
+			return nil, fmt.Errorf("provider %s has no resource type %s; it serves %s",
+				name, typeName, strings.Join(slices.Sorted(maps.Keys(schemas[name].Resources)), ", "))
 		}
-		desired, err := s.DecodeConfig(m.Spec)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %s: spec.%w", m.Source, m.Address(), err)
-		}
-		warnings, err := client.ValidateConfig(ctx, typeName, desired)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %s: %w", m.Source, m.Address(), err)
-		}
-		report(stderr, m.Address(), warnings)
+		return s, nil
+	})
+	if err != nil {
+		return nil, err
+	}
 
-		null := value.NullVal(s.Type())
+	const configID = "local"
+	for _, name := range slices.Sorted(maps.Keys(clients)) {
+		warnings, err := clients[name].Configure(ctx, configID, value.NullVal(configType(schemas[name])))
+		if err != nil {
+			return nil, fmt.Errorf("configuring provider %s: %w", name, err)
+		}
+		report(stderr, "provider "+name, warnings)
+	}
+
+	order, err := rev.Graph.Order()
+	if err != nil {
+		return nil, err
+	}
+	var changes []diff.Change
+	for _, addr := range order {
+		r := rev.Resources[addr]
+		client := clients[providerName(r.Type)]
+		warnings, err := client.ValidateConfig(ctx, r.Type, r.Config)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %s: %w", r.Source, addr, err)
+		}
+		report(stderr, addr, warnings)
+
+		null := value.NullVal(r.Schema.Type())
 		p, err := client.Plan(ctx, providerhost.PlanRequest{
-			ConfigID: configID, TypeName: typeName, Prior: null, Observed: null, Desired: desired,
+			ConfigID: configID, TypeName: r.Type, Prior: null, Observed: null, Desired: r.Config,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("%s: planning %s: %w", m.Source, m.Address(), err)
+			return nil, fmt.Errorf("%s: planning %s: %w", r.Source, addr, err)
 		}
-		report(stderr, m.Address(), p.Warnings)
+		report(stderr, addr, p.Warnings)
 		changes = append(changes, diff.Change{
-			Address:          m.Address(),
+			Address:          addr,
 			Action:           p.Action,
 			Before:           null,
 			After:            p.Planned,
@@ -149,6 +156,7 @@ func planWithProvider(ctx context.Context, name, bin string, manifests []render.
 			WriteOnlyChanged: p.WriteOnlyChanged,
 		})
 	}
+	slices.SortFunc(changes, func(a, b diff.Change) int { return strings.Compare(a.Address, b.Address) })
 	return changes, nil
 }
 

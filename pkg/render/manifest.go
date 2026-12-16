@@ -3,10 +3,12 @@
 package render
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -36,38 +38,86 @@ type Manifest struct {
 	Name       string
 
 	// Spec is the resource's configuration as decoded YAML: maps, slices,
-	// strings, bools, nil and json.Number for exact numbers.
+	// strings, bools, nil and json.Number for exact numbers. It doesn't
+	// include spec.bindings, which is parsed into Bindings.
 	Spec map[string]any
+
+	// Bindings set fields of Spec from other resources, in the order
+	// written.
+	Bindings []Binding
 
 	// Source is where the manifest starts, as file:line.
 	Source string
 }
 
+// Binding sets a field of a resource's configuration to the value of a
+// field of another resource's state, such as a role's ARN, known once
+// that resource exists. It is written in a manifest's spec as
+//
+//	bindings:
+//	  - field: roleArn
+//	    from:
+//	      kind: Role
+//	      name: app
+//	      field: arn
+//
+// from.apiVersion names another API group, when the resource comes from
+// another provider; it defaults to the manifest's own.
+type Binding struct {
+	// Field is the path of the value to set in this resource's
+	// configuration, such as roleArn or tags.owner.
+	Field string
+
+	// From is where the value comes from.
+	From Ref
+}
+
+// Ref names a field of another resource in the same revision.
+type Ref struct {
+	APIVersion string
+	Kind       string
+	Name       string
+
+	// Field is the path of the value in that resource's state, such as
+	// arn or endpoints[0].address.
+	Field string
+}
+
+// TypeName returns the type of the resource ref names.
+func (r Ref) TypeName() (string, error) { return typeName(r.APIVersion, r.Kind) }
+
+// Address names the resource ref names, such as Role.iam.aws/app.
+func (r Ref) Address() string { return address(r.APIVersion, r.Kind, r.Name) }
+
 // TypeName returns the resource type, such as Thing.mock, from the
 // manifest's API group and kind.
-func (m Manifest) TypeName() (string, error) {
-	group, version, ok := strings.Cut(m.APIVersion, "/")
+func (m Manifest) TypeName() (string, error) { return typeName(m.APIVersion, m.Kind) }
+
+// Address names the manifest's resource, such as Thing.mock/example.
+func (m Manifest) Address() string { return address(m.APIVersion, m.Kind, m.Name) }
+
+func typeName(apiVersion, kind string) (string, error) {
+	group, version, ok := strings.Cut(apiVersion, "/")
 	if !ok || version != v1alpha1.Version {
-		return "", fmt.Errorf("apiVersion %q must be <group>.%s/%s", m.APIVersion, v1alpha1.Domain, v1alpha1.Version)
+		return "", fmt.Errorf("apiVersion %q must be <group>.%s/%s", apiVersion, v1alpha1.Domain, v1alpha1.Version)
 	}
 	rel, ok := strings.CutSuffix(group, "."+v1alpha1.Domain)
 	if !ok || rel == "" {
-		return "", fmt.Errorf("apiVersion %q is not a fleetrd resource group: it must end in .%s", m.APIVersion, v1alpha1.Domain)
+		return "", fmt.Errorf("apiVersion %q is not a fleetrd resource group: it must end in .%s", apiVersion, v1alpha1.Domain)
 	}
-	name := m.Kind + "." + rel
+	name := kind + "." + rel
 	if err := schema.ValidateTypeName(name); err != nil {
-		return "", fmt.Errorf("kind %q in group %q: %w", m.Kind, group, err)
+		return "", fmt.Errorf("kind %q in group %q: %w", kind, group, err)
 	}
 	return name, nil
 }
 
-// Address names the manifest's resource, such as Thing.mock/example.
-func (m Manifest) Address() string {
-	t, err := m.TypeName()
+func address(apiVersion, kind, name string) string {
+	t, err := typeName(apiVersion, kind)
 	if err != nil {
-		t = m.Kind
+		t = kind
 	}
-	return t + "/" + m.Name
+	return t + "/" + name
 }
 
 // Load reads manifests from a YAML file, or from every .yaml and .yml file
@@ -192,7 +242,85 @@ func manifestFrom(data any) (Manifest, error) {
 	if _, err := m.TypeName(); err != nil {
 		return Manifest{}, err
 	}
+	if b, ok := m.Spec[schema.BindingsField]; ok {
+		delete(m.Spec, schema.BindingsField)
+		var err error
+		if m.Bindings, err = parseBindings(b, m.APIVersion); err != nil {
+			return Manifest{}, err
+		}
+	}
 	return m, nil
+}
+
+func parseBindings(data any, apiVersion string) ([]Binding, error) {
+	list, ok := data.([]any)
+	if !ok {
+		return nil, fmt.Errorf("spec.%s must be a list", schema.BindingsField)
+	}
+	out := make([]Binding, 0, len(list))
+	for i, item := range list {
+		at := fmt.Sprintf("spec.%s[%d]", schema.BindingsField, i)
+		fields, err := stringFields(item, at, []string{"field"}, nil, "from")
+		if err != nil {
+			return nil, err
+		}
+		from, err := stringFields(item.(map[string]any)["from"], at+".from", []string{"kind", "name", "field"}, []string{"apiVersion"}, "")
+		if err != nil {
+			return nil, err
+		}
+		b := Binding{Field: fields["field"], From: Ref{
+			APIVersion: cmp.Or(from["apiVersion"], apiVersion),
+			Kind:       from["kind"],
+			Name:       from["name"],
+			Field:      from["field"],
+		}}
+		if _, err := b.From.TypeName(); err != nil {
+			return nil, fmt.Errorf("%s.from: %w", at, err)
+		}
+		if !namePattern.MatchString(b.From.Name) || len(b.From.Name) > 253 {
+			return nil, fmt.Errorf("%s.from.name %q must be a DNS subdomain name: lowercase letters, digits, '-' and '.'", at, b.From.Name)
+		}
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+// stringFields reads a mapping whose fields are the required and optional
+// strings named, plus at most one nested mapping, nested, which the caller
+// reads itself.
+func stringFields(data any, at string, required, optional []string, nested string) (map[string]string, error) {
+	m, ok := data.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("%s must be a mapping", at)
+	}
+	out := map[string]string{}
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		switch {
+		case k == nested && nested != "":
+			continue
+		case !slices.Contains(required, k) && !slices.Contains(optional, k):
+			all := append(slices.Clone(required), optional...)
+			if nested != "" {
+				all = append(all, nested)
+			}
+			slices.Sort(all)
+			return nil, fmt.Errorf("%s: unknown field %q; it has %s", at, k, strings.Join(all, ", "))
+		}
+		s, ok := m[k].(string)
+		if !ok || s == "" {
+			return nil, fmt.Errorf("%s.%s must be a non-empty string", at, k)
+		}
+		out[k] = s
+	}
+	for _, k := range required {
+		if _, ok := out[k]; !ok {
+			return nil, fmt.Errorf("%s.%s is required", at, k)
+		}
+	}
+	if _, ok := m[nested]; nested != "" && !ok {
+		return nil, fmt.Errorf("%s.%s is required", at, nested)
+	}
+	return out, nil
 }
 
 // Limits that keep a hostile file, such as a YAML alias bomb, from using

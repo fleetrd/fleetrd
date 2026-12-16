@@ -111,3 +111,17 @@ func TestTypeNames(t *testing.T) {
 		t.Errorf("SplitTypeName = %q, %q, %v", kind, group, err)
 	}
 }
+
+func TestBindingsIsReserved(t *testing.T) {
+	s := testSchema()
+	s.Attributes[BindingsField] = &Attribute{Type: value.String, Optional: true}
+	p := &Provider{Resources: map[string]*Schema{"Thing.mock": s}}
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), `Thing.mock: attribute "bindings" is reserved`) {
+		t.Errorf("Validate = %v", err)
+	}
+	// A provider's own configuration has no bindings, so it may use the name.
+	p = &Provider{Config: &Schema{Attributes: map[string]*Attribute{BindingsField: {Type: value.String, Optional: true}}}}
+	if err := p.Validate(); err != nil {
+		t.Errorf("config attribute named bindings: %v", err)
+	}
+}

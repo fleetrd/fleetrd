@@ -242,9 +242,16 @@ func (p *Provider) Validate() error {
 		if err := p.Resources[name].Validate(); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		}
+		if _, ok := p.Resources[name].Attributes[BindingsField]; ok {
+			errs = append(errs, fmt.Errorf("%s: attribute %q is reserved: manifests use spec.%s to set fields from other resources", name, BindingsField, BindingsField))
+		}
 	}
 	return errors.Join(errs...)
 }
+
+// BindingsField is the field of a resource manifest's spec that lists its
+// bindings, so no resource type can have an attribute of that name.
+const BindingsField = "bindings"
 
 var typeNamePattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$`)
 

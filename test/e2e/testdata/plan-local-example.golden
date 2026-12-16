@@ -1,5 +1,15 @@
 fleetrd will make these changes:
 
+  + Thing.mock/child will be created
+      + id   = (known after apply)
+      + name = "child-thing"
+      + size = 1
+      + tags = {
+          "env"    = "dev"
+          "parent" = (known after apply)
+        }
+      + zone = (known after apply)
+
   + Thing.mock/example will be created
       + id       = (known after apply)
       + name     = "example-thing"
@@ -17,4 +27,4 @@ fleetrd will make these changes:
         }
       + zone     = (known after apply)
 
-Plan: 1 to create, 0 to update, 0 to replace, 0 to delete.
+Plan: 2 to create, 0 to update, 0 to replace, 0 to delete.
