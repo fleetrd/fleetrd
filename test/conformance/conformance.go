@@ -28,6 +28,9 @@
 //   - import followed by a plan shows no changes, apart from write-only
 //     values, which can't be read back;
 //   - a change to a create-only attribute plans as a replacement;
+//   - calls naming a provider configuration the provider doesn't know are
+//     refused with FAILED_PRECONDITION before anything happens, so the
+//     engine can configure a restarted provider again and retry;
 //   - configuration values that aren't known yet plan as unknown;
 //   - write-only values are never stored, and sensitive values come back
 //     marked;
@@ -45,6 +48,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/fleetrd/fleetrd/pkg/plan"
 	"github.com/fleetrd/fleetrd/pkg/providerhost"
@@ -94,10 +100,11 @@ type Resource struct {
 	ImportID func(state value.Value) string
 }
 
-// The provider configurations the suite sets up.
+// The provider configurations the suite sets up, and one it never does.
 const (
 	configID   = "conformance"
 	readOnlyID = "conformance-read-only"
+	unknownID  = "conformance-unknown"
 )
 
 // Run checks every resource type in p, each in its own subtest.
@@ -175,6 +182,8 @@ func (k *checker) run(t *testing.T) {
 		{"unknown values plan as unknown", k.unknowns, "", false},
 		{"create", k.createStep, "", true},
 		{"plan after create shows no changes", k.noop, "", true},
+		{"unknown configurations are refused", k.unknownConfig, "", false},
+		{"a refused delete deletes nothing", k.refusedDelete, "", true},
 		{"planning changes nothing", k.planningChangesNothing, "", false},
 		{"update", k.updateStep, skipIf(k.r.Update == nil, "no Update configuration"), true},
 		{"replace", k.replaceStep, skipIf(k.r.Replace == nil, "no Replace configuration"), true},
@@ -311,6 +320,46 @@ func (k *checker) planAgain(t *testing.T) {
 		if id == configID {
 			k.state, k.priv = live.State, live.Private
 		}
+	}
+}
+
+// unknownConfig makes calls that name a provider configuration the
+// provider was never given.
+func (k *checker) unknownConfig(t *testing.T) {
+	ctx := t.Context()
+	_, err := k.c.Read(ctx, unknownID, k.r.Type, k.state, k.priv)
+	refused(t, "Read", err)
+	_, err = k.c.Plan(ctx, providerhost.PlanRequest{
+		ConfigID: unknownID, TypeName: k.r.Type, Prior: k.state, Observed: k.state, Desired: k.null(), PriorPrivate: k.priv,
+	})
+	refused(t, "Plan", err)
+	if k.r.ImportID != nil {
+		_, err = k.c.Import(ctx, unknownID, k.r.Type, k.r.ImportID(k.state))
+		refused(t, "Import", err)
+	}
+}
+
+// refusedDelete deletes the resource under a provider configuration the
+// provider was never given. The engine retries such a call once it has
+// configured the provider, so it must not have done anything.
+func (k *checker) refusedDelete(t *testing.T) {
+	del := k.deleteRequest(k.state, k.priv)
+	del.ConfigID = unknownID
+	_, err := k.c.Apply(t.Context(), del)
+	refused(t, "Apply", err)
+	live, err := k.c.Read(t.Context(), configID, k.r.Type, k.state, k.priv)
+	switch {
+	case err != nil:
+		t.Fatalf("Read after the refused delete: %v", err)
+	case live.State.IsNull():
+		t.Fatal("a delete refused for an unknown configuration deleted the resource")
+	}
+}
+
+func refused(t *testing.T, call string, err error) {
+	t.Helper()
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("%s under a configuration the provider doesn't know returned %v; want a FAILED_PRECONDITION error", call, err)
 	}
 }
 

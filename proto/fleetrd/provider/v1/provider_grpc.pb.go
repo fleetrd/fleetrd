@@ -46,8 +46,10 @@ const (
 // One provider process can serve many provider configurations, such as
 // several cloud accounts. The engine calls Configure with an ID it chooses,
 // then names that ID in each resource call. A provider that doesn't know
-// the ID, for example after a restart, returns FAILED_PRECONDITION, and the
-// engine calls Configure again.
+// the ID, for example after a restart, must return FAILED_PRECONDITION
+// before doing anything else. The engine then calls Configure again and
+// retries the call, even an Apply, so providers must not use
+// FAILED_PRECONDITION for anything else.
 type ProviderServiceClient interface {
 	// GetSchema returns the schemas of the provider's configuration and of
 	// each resource type it serves.
@@ -178,8 +180,10 @@ func (c *providerServiceClient) UpgradeState(ctx context.Context, in *UpgradeSta
 // One provider process can serve many provider configurations, such as
 // several cloud accounts. The engine calls Configure with an ID it chooses,
 // then names that ID in each resource call. A provider that doesn't know
-// the ID, for example after a restart, returns FAILED_PRECONDITION, and the
-// engine calls Configure again.
+// the ID, for example after a restart, must return FAILED_PRECONDITION
+// before doing anything else. The engine then calls Configure again and
+// retries the call, even an Apply, so providers must not use
+// FAILED_PRECONDITION for anything else.
 type ProviderServiceServer interface {
 	// GetSchema returns the schemas of the provider's configuration and of
 	// each resource type it serves.

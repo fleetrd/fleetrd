@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/fleetrd/fleetrd/internal/wire"
 	"github.com/fleetrd/fleetrd/pkg/plan"
@@ -27,6 +30,31 @@ type Client struct {
 	schemaOnce sync.Once
 	schemas    *schema.Provider
 	schemaErr  error
+
+	configMu sync.Mutex
+	configs  map[string]*configEntry // by configuration ID
+}
+
+// configEntry is what the client remembers of one provider configuration,
+// so it can send it again if the provider restarts and forgets it.
+type configEntry struct {
+	mu     sync.Mutex   // held while the configuration is being sent
+	config value.Value  // the last configuration the provider accepted
+	sent   atomic.Int64 // how many times the provider has accepted it
+}
+
+func (c *Client) configEntry(id string, create bool) *configEntry {
+	c.configMu.Lock()
+	defer c.configMu.Unlock()
+	e := c.configs[id]
+	if e == nil && create {
+		if c.configs == nil {
+			c.configs = map[string]*configEntry{}
+		}
+		e = &configEntry{}
+		c.configs[id] = e
+	}
+	return e
 }
 
 // Schemas returns the provider's schemas, fetching them on first use.
@@ -76,7 +104,23 @@ func (c *Client) resourceSchema(ctx context.Context, typeName string) (*schema.S
 
 // Configure prepares the provider configuration configID. A null config
 // means every setting is left unset.
+//
+// The client remembers the last configuration the provider accepted for
+// each ID. If the provider restarts and forgets it, the next call that
+// names the ID sends it again, then retries.
 func (c *Client) Configure(ctx context.Context, configID string, config value.Value) ([]Diagnostic, error) {
+	e := c.configEntry(configID, true)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	diags, err := c.configure(ctx, configID, config)
+	if err == nil {
+		e.config = config
+		e.sent.Add(1)
+	}
+	return diags, err
+}
+
+func (c *Client) configure(ctx context.Context, configID string, config value.Value) ([]Diagnostic, error) {
 	sp, err := c.Schemas(ctx)
 	if err != nil {
 		return nil, err
@@ -94,6 +138,46 @@ func (c *Client) Configure(ctx context.Context, configID string, config value.Va
 		return nil, fmt.Errorf("providerhost: Configure: %w", err)
 	}
 	return wire.DecodeDiagnostics(resp.GetDiagnostics())
+}
+
+// call makes one call that names the provider configuration configID. A
+// provider that has restarted since the configuration was sent no longer
+// knows it, and refuses the call with FAILED_PRECONDITION before doing
+// anything. call then sends the configuration again and retries once,
+// which is safe even for Apply.
+func call[Req, Resp any](ctx context.Context, c *Client, configID string, rpc func(context.Context, Req, ...grpc.CallOption) (Resp, error), req Req) (Resp, error) {
+	e := c.configEntry(configID, false)
+	var sent int64
+	if e != nil {
+		sent = e.sent.Load()
+	}
+	resp, err := rpc(ctx, req)
+	if sent == 0 || status.Code(err) != codes.FailedPrecondition {
+		// Success, another error, or a configuration that was never
+		// prepared and so can't be sent again.
+		return resp, err
+	}
+	if err := c.reconfigure(ctx, e, configID, sent); err != nil {
+		var zero Resp
+		return zero, fmt.Errorf("provider configuration %q was lost, probably because the provider restarted, and configuring it again failed: %w", configID, err)
+	}
+	return rpc(ctx, req)
+}
+
+// reconfigure sends a configuration again, unless another call already
+// did since sent was read: calls that fail together after a restart send
+// it once.
+func (c *Client) reconfigure(ctx context.Context, e *configEntry, configID string, sent int64) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.sent.Load() != sent {
+		return nil
+	}
+	if _, err := c.configure(ctx, configID, e.config); err != nil {
+		return err
+	}
+	e.sent.Add(1)
+	return nil
 }
 
 // ValidateConfig asks the provider to check a resource's configuration.
@@ -130,7 +214,7 @@ func (c *Client) Read(ctx context.Context, configID, typeName string, state valu
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.rpc.Read(ctx, &pb.ReadRequest{ConfigId: configID, TypeName: typeName, State: dv, PrivateData: private})
+	resp, err := call(ctx, c, configID, c.rpc.Read, &pb.ReadRequest{ConfigId: configID, TypeName: typeName, State: dv, PrivateData: private})
 	if err != nil {
 		return nil, fmt.Errorf("providerhost: Read: %w", err)
 	}
@@ -183,7 +267,7 @@ func (c *Client) Plan(ctx context.Context, req PlanRequest) (*PlanResult, error)
 			return nil, fmt.Errorf("providerhost: %s: %w", f.name, err)
 		}
 	}
-	resp, err := c.rpc.Plan(ctx, preq)
+	resp, err := call(ctx, c, req.ConfigID, c.rpc.Plan, preq)
 	if err != nil {
 		return nil, fmt.Errorf("providerhost: Plan: %w", err)
 	}
@@ -277,7 +361,7 @@ func (c *Client) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 			return nil, fmt.Errorf("providerhost: Apply: %w", err)
 		}
 	}
-	resp, err := c.rpc.Apply(ctx, areq)
+	resp, err := call(ctx, c, req.ConfigID, c.rpc.Apply, areq)
 	if err != nil {
 		return nil, fmt.Errorf("providerhost: Apply: %w", err)
 	}
@@ -308,7 +392,7 @@ func (c *Client) Import(ctx context.Context, configID, typeName, id string) (*Im
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.rpc.Import(ctx, &pb.ImportRequest{ConfigId: configID, TypeName: typeName, Id: id})
+	resp, err := call(ctx, c, configID, c.rpc.Import, &pb.ImportRequest{ConfigId: configID, TypeName: typeName, Id: id})
 	if err != nil {
 		return nil, fmt.Errorf("providerhost: Import: %w", err)
 	}

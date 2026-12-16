@@ -10,6 +10,9 @@ import (
 	"sync"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/fleetrd/fleetrd/internal/wire"
 	"github.com/fleetrd/fleetrd/pkg/plan"
 	"github.com/fleetrd/fleetrd/pkg/providersdk"
@@ -52,6 +55,12 @@ func (b *boxes) put(id string, v value.Value) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.store[id] = v
+}
+
+func (b *boxes) remove(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.store, id)
 }
 
 func (b *boxes) len() int {
@@ -179,11 +188,27 @@ func (b *boxes) ModifyPlan(_ context.Context, c boxClient, req providersdk.Modif
 // might send them.
 type wireBugs struct {
 	pb.ProviderServiceServer
-	bug string
+	bug   string
+	boxes *boxes
+}
+
+func (w wireBugs) Read(ctx context.Context, req *pb.ReadRequest) (*pb.ReadResponse, error) {
+	resp, err := w.ProviderServiceServer.Read(ctx, req)
+	if w.bug == "unknown-config-wrong-code" && status.Code(err) == codes.FailedPrecondition {
+		return nil, status.Error(codes.InvalidArgument, "no such configuration")
+	}
+	return resp, err
 }
 
 func (w wireBugs) Apply(ctx context.Context, req *pb.ApplyRequest) (*pb.ApplyResponse, error) {
 	resp, err := w.ProviderServiceServer.Apply(ctx, req)
+	if w.bug == "unknown-config-acts" && status.Code(err) == codes.FailedPrecondition {
+		// Starts deleting before checking the configuration.
+		if prior, derr := wire.DecodeValue(req.GetPriorState(), boxSchema.Type()); derr == nil && !prior.IsNull() {
+			w.boxes.remove(prior.Attr("id").AsString())
+		}
+		return resp, err
+	}
 	if err != nil || resp.GetNewState() == nil {
 		return resp, err
 	}
@@ -225,7 +250,7 @@ func boxSuite(t *testing.T, bug string) (conformance.Provider, *boxes) {
 		t.Fatal(err)
 	}
 	return conformance.Provider{
-		Client:         conformance.ServeInProcess(t, wireBugs{srv, bug}),
+		Client:         conformance.ServeInProcess(t, wireBugs{srv, bug, b}),
 		ReadOnlyConfig: map[string]any{"readOnly": true},
 		Resources: []conformance.Resource{{
 			Type:     "Box.test",
@@ -260,6 +285,8 @@ func TestCatchesBugs(t *testing.T) {
 		{"delete-gone-fails", "deleting a resource that's already gone must succeed"},
 		{"write-only-stored", "write-only attribute secret was stored in state"},
 		{"sensitive-unmarked", "sensitive attribute token came back without a sensitive mark"},
+		{"unknown-config-wrong-code", "Read under a configuration the provider doesn't know returned"},
+		{"unknown-config-acts", "a delete refused for an unknown configuration deleted the resource"},
 	} {
 		t.Run(tc.bug, func(t *testing.T) {
 			t.Parallel()
