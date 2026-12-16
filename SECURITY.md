@@ -4,7 +4,12 @@ fleetrd plans and runs changes to production infrastructure, and it handles clou
 
 ## Reporting a vulnerability
 
-Email **security@fleetrd.com**. Please don't open a public issue, discussion or pull request for a security problem.
+Report it privately in either of two ways:
+
+- On GitHub, open the repository's **Security** tab and choose **Report a vulnerability**. Only you and the maintainers can see the report.
+- Email **security@fleetrd.com**.
+
+Please don't open a public issue, discussion or pull request for a security problem.
 
 Include as much of this as you can:
 
