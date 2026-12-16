@@ -295,6 +295,65 @@ func (c *Client) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	return &ApplyResult{State: state, Private: resp.GetPrivateData(), Warnings: warnings}, applyErr
 }
 
+// ImportResult is the state of an object the provider adopted.
+type ImportResult struct {
+	State    value.Value
+	Private  []byte
+	Warnings []Diagnostic
+}
+
+// Import adopts an existing object by its provider-specific ID.
+func (c *Client) Import(ctx context.Context, configID, typeName, id string) (*ImportResult, error) {
+	s, err := c.resourceSchema(ctx, typeName)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.rpc.Import(ctx, &pb.ImportRequest{ConfigId: configID, TypeName: typeName, Id: id})
+	if err != nil {
+		return nil, fmt.Errorf("providerhost: Import: %w", err)
+	}
+	warnings, err := wire.DecodeDiagnostics(resp.GetDiagnostics())
+	if err != nil {
+		return nil, err
+	}
+	state, err := decodeState(resp.GetState(), s, "Import")
+	if err != nil {
+		return nil, err
+	}
+	if state.IsNull() {
+		return nil, fmt.Errorf("providerhost: Import of %s %q returned no state", typeName, id)
+	}
+	return &ImportResult{State: state, Private: resp.GetPrivateData(), Warnings: warnings}, nil
+}
+
+// UpgradeStateResult is a stored state converted to the current schema.
+type UpgradeStateResult struct {
+	State    value.Value
+	Warnings []Diagnostic
+}
+
+// UpgradeState converts a state stored under schema version version, and
+// encoded against that version's type, to the provider's current schema.
+func (c *Client) UpgradeState(ctx context.Context, typeName string, version int64, raw []byte) (*UpgradeStateResult, error) {
+	s, err := c.resourceSchema(ctx, typeName)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.rpc.UpgradeState(ctx, &pb.UpgradeStateRequest{TypeName: typeName, Version: version, RawState: raw})
+	if err != nil {
+		return nil, fmt.Errorf("providerhost: UpgradeState: %w", err)
+	}
+	warnings, err := wire.DecodeDiagnostics(resp.GetDiagnostics())
+	if err != nil {
+		return nil, err
+	}
+	state, err := decodeState(resp.GetUpgradedState(), s, "UpgradeState")
+	if err != nil {
+		return nil, err
+	}
+	return &UpgradeStateResult{State: state, Warnings: warnings}, nil
+}
+
 func decodeState(dv *pb.DynamicValue, s *schema.Schema, op string) (value.Value, error) {
 	v, err := wire.DecodeValue(dv, s.Type())
 	if err != nil {

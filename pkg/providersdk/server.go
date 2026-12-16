@@ -305,6 +305,9 @@ func (s *server[C]) Apply(ctx context.Context, req *pb.ApplyRequest) (*pb.ApplyR
 	if cfg.IsNull() || !cfg.IsWhollyKnown() {
 		return nil, status.Error(codes.InvalidArgument, "config must be wholly known for create and update")
 	}
+	// Resource code sees the configuration the plan was made from, which
+	// has defaults filled in.
+	cfg = sch.ApplyDefaults(cfg)
 
 	var state value.Value
 	var private []byte

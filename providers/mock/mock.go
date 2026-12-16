@@ -6,8 +6,8 @@
 // required, create-only, computed and write-only attributes they need. The
 // only rule is that every type has a computed string attribute named id,
 // which the mock assigns. Computed attributes the configuration leaves
-// unset get generated values. Latency and failures can be injected through
-// the provider configuration.
+// unset get generated values. Latency, failures and read-only credentials
+// can be set through the provider configuration.
 package mock
 
 import (
@@ -51,6 +51,8 @@ func configSchema() *schema.Schema {
 			"latency": {Type: value.String, Optional: true, Description: "Delay added to every call, as a Go duration such as 200ms."},
 			"failOn": {Type: value.Set(value.String), Optional: true,
 				Description: "Operations that fail, as <operation>:<type>, such as create:Thing.mock. Operations are plan, read, create, update, delete and import."},
+			"readOnly": {Type: value.Bool, Optional: true,
+				Description: "Acts like read-only cloud credentials: create, update and delete fail."},
 		},
 	}
 }
@@ -140,9 +142,10 @@ func (c *Cloud) newID() int {
 
 // Client is what the mock's resources receive for one configuration.
 type Client struct {
-	cloud   *Cloud
-	latency time.Duration
-	failOn  map[string]bool
+	cloud    *Cloud
+	latency  time.Duration
+	failOn   map[string]bool
+	readOnly bool
 }
 
 func newClient(cloud *Cloud, cfg value.Value) (*Client, error) {
@@ -159,10 +162,17 @@ func newClient(cloud *Cloud, cfg value.Value) (*Client, error) {
 			c.failOn[op.AsString()] = true
 		}
 	}
+	if ro := cfg.Attr("readOnly"); !ro.IsNull() {
+		c.readOnly = ro.AsBool()
+	}
 	return c, nil
 }
 
-// call applies the configured latency and failures to one operation.
+// writes are the operations read-only credentials can't perform.
+var writes = map[string]bool{"create": true, "update": true, "delete": true}
+
+// call applies the configured latency, failures and credentials to one
+// operation.
 func (c *Client) call(ctx context.Context, op, typeName string) error {
 	if c.latency > 0 {
 		t := time.NewTimer(c.latency)
@@ -175,6 +185,9 @@ func (c *Client) call(ctx context.Context, op, typeName string) error {
 	}
 	if c.failOn[op+":"+typeName] {
 		return fmt.Errorf("mock: injected failure for %s of %s", op, typeName)
+	}
+	if c.readOnly && writes[op] {
+		return fmt.Errorf("mock: read-only credentials can't %s %s", op, typeName)
 	}
 	return nil
 }

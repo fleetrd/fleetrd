@@ -49,7 +49,7 @@ func connect(t *testing.T, cloud *mock.Cloud) *providerhost.Client {
 
 func configure(t *testing.T, c *providerhost.Client, id string, attrs map[string]value.Value) {
 	t.Helper()
-	full := map[string]value.Value{"latency": value.NullVal(value.String), "failOn": value.NullVal(value.Set(value.String))}
+	full := map[string]value.Value{"latency": value.NullVal(value.String), "failOn": value.NullVal(value.Set(value.String)), "readOnly": value.NullVal(value.Bool)}
 	for k, v := range attrs {
 		full[k] = v
 	}
@@ -158,7 +158,7 @@ func TestInjectedFailuresAndLatency(t *testing.T) {
 	}
 
 	_, err := c.Configure(ctx, "bad", value.ObjectVal(map[string]value.Value{
-		"latency": value.StringVal("soon"), "failOn": value.NullVal(value.Set(value.String)),
+		"latency": value.StringVal("soon"), "failOn": value.NullVal(value.Set(value.String)), "readOnly": value.NullVal(value.Bool),
 	}))
 	if err == nil || !strings.Contains(err.Error(), "latency: not a duration") {
 		t.Errorf("bad latency: %v", err)
@@ -170,5 +170,46 @@ func TestTypesNeedAnID(t *testing.T) {
 	delete(s.Attributes, "id")
 	if _, err := mock.New(mock.Options{Types: map[string]*schema.Schema{"Bad.mock": s}}); err == nil {
 		t.Error("type without id accepted")
+	}
+}
+
+func TestReadOnlyCredentials(t *testing.T) {
+	ctx := context.Background()
+	c := connect(t, mock.NewCloud())
+	configure(t, c, "rw", nil)
+	configure(t, c, "ro", map[string]value.Value{"readOnly": value.BoolVal(true)})
+	null := value.NullVal(mock.ThingSchema().Type())
+	desired := thing("a", 1, "")
+
+	// Planning, reading and importing work; every write is refused.
+	p, err := c.Plan(ctx, providerhost.PlanRequest{ConfigID: "ro", TypeName: mock.ThingType, Prior: null, Observed: null, Desired: desired})
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := providerhost.ApplyRequest{
+		TypeName: mock.ThingType, Action: plan.ActionCreate,
+		Prior: null, Planned: p.Planned, Config: desired, PlannedPrivate: p.PlannedPrivate,
+	}
+	create.ConfigID = "ro"
+	if _, err := c.Apply(ctx, create); err == nil || !strings.Contains(err.Error(), "read-only credentials can't create") {
+		t.Fatalf("create with read-only credentials: %v", err)
+	}
+	create.ConfigID = "rw"
+	made, err := c.Apply(ctx, create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Read(ctx, "ro", mock.ThingType, made.State, made.Private); err != nil {
+		t.Errorf("read with read-only credentials: %v", err)
+	}
+	if _, err := c.Import(ctx, "ro", mock.ThingType, made.State.Attr("id").AsString()); err != nil {
+		t.Errorf("import with read-only credentials: %v", err)
+	}
+	del := providerhost.ApplyRequest{
+		ConfigID: "ro", TypeName: mock.ThingType, Action: plan.ActionDelete,
+		Prior: made.State, Planned: null, Config: null, PlannedPrivate: made.Private,
+	}
+	if _, err := c.Apply(ctx, del); err == nil || !strings.Contains(err.Error(), "read-only credentials can't delete") {
+		t.Errorf("delete with read-only credentials: %v", err)
 	}
 }

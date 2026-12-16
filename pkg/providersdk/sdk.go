@@ -75,7 +75,7 @@ type ReadResponse struct {
 
 // CreateRequest asks for a new resource.
 type CreateRequest struct {
-	Config  value.Value // wholly known, including write-only values
+	Config  value.Value // wholly known, with defaults applied and write-only values included
 	Planned value.Value // the planned state, with unknown computed values
 }
 
@@ -88,7 +88,7 @@ type CreateResponse struct {
 // UpdateRequest asks for an in-place change.
 type UpdateRequest struct {
 	Prior   value.Value // the state before the change
-	Config  value.Value // wholly known, including write-only values
+	Config  value.Value // wholly known, with defaults applied and write-only values included
 	Planned value.Value
 	Private []byte
 
