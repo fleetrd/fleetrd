@@ -1,0 +1,35 @@
+hash sha256:47de522f0f40452166e4d6e21c2c6ffc35a2b268cf38e56874e9b0102e2da544
+revision hmac-sha256:150f50f1df5ba33bf9bae4b37ccd386fe9f0cde7ef578992b93104b61e9003ff
+
+Bucket.s3.other/kept no-op
+  forget: true
+  observation: hmac-sha256:d342be83dc0799c4445cda6ca76ed5ce75c6424374b60591465068448df7049c
+
+Bucket.s3.other/logs update
+  observation: hmac-sha256:2c8788171e0e3b278e99809117053b9e1880c5492a97f5a83b8976fbd017b810
+  depends on: [Role.iam.test/app]
+  owner: "arn-1" -> (unknown)
+
+Policy.iam.test/old delete
+  observation: hmac-sha256:d83f159dbe1b6c58a6752c2dc0069c591795199377c1272adc90d31ba3212860
+  depends on: [Role.iam.test/app]
+  id: "id-4" -> null
+  roleArn: "arn-1" -> null
+
+Policy.iam.test/read update
+  observation: hmac-sha256:0ded029dd1b0df7d5de9e387803644cc03776e1d7d20a51322f8d3fdcc21af9f
+  depends on: [Role.iam.test/app]
+  roleArn: "arn-1" -> (unknown)
+  tags: map{"roleName": "app", "team": "core"} -> map{"roleName": "app2", "team": "core"}
+
+Role.iam.test/app replace
+  drift: true
+  drift fields: [maxSecs]
+  observation: hmac-sha256:1fc8c62217cc2edc6a8c180af9a14a1481efb6827344768acf1b698d229618c3
+  requires replace: [name]
+  write-only changed: [secret]
+  arn: "arn-1" -> (unknown)
+  id: "id-1" -> (unknown)
+  maxSecs: 60 -> 3600
+  name: "app" -> "app2"
+  token: (sensitive "hmac-sha256:74180451f4f0200af051716033f930e2dd2cb66c8b05c450d1aee9cfdbfd9882") -> (sensitive, unknown)

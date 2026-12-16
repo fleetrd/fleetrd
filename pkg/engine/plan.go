@@ -44,6 +44,8 @@ type Plan struct {
 	// Changes has an entry for every resource in the revision or in the
 	// recorded state, sorted by address.
 	Changes []*Change
+
+	rev *Revision
 }
 
 // Change returns the change planned for the resource at addr, or nil.
@@ -74,8 +76,10 @@ type Change struct {
 	Planned  value.Value // what the provider expects after applying
 
 	// Drift reports that the live resource no longer matches the record:
-	// it was changed or deleted outside fleetrd.
-	Drift bool
+	// it was changed or deleted outside fleetrd. DriftFields names the
+	// attributes that changed; none means the resource was deleted.
+	Drift       bool
+	DriftFields []string
 
 	RequiresReplace  []value.Path
 	WriteOnlyChanged []string
@@ -90,6 +94,8 @@ type Change struct {
 	DependsOn []string
 
 	Warnings []providerhost.Diagnostic
+
+	schema *schema.Schema
 }
 
 // Plan works out what applying the revision would change, given the
@@ -137,7 +143,7 @@ func (rev *Revision) Plan(ctx context.Context, prior *State, opts Options) (*Pla
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
-	out := &Plan{}
+	out := &Plan{rev: rev}
 	for _, addr := range slices.Sorted(maps.Keys(pl.changes)) {
 		out.Changes = append(out.Changes, pl.changes[addr])
 	}
@@ -231,14 +237,17 @@ func (pl *planner) refreshOne(ctx context.Context, addr string, rs *ResourceStat
 		if err != nil {
 			return fmt.Errorf("refreshing: %w", err)
 		}
+		drift := driftFields(s, priorState, live.State)
 		c = &Change{
 			Address:      addr,
 			Type:         rs.Type,
 			Prior:        priorState,
 			Observed:     live.State,
 			PriorPrivate: live.Private,
-			Drift:        drifted(s, priorState, live.State),
+			Drift:        live.State.IsNull() || len(drift) > 0,
+			DriftFields:  drift,
 			Warnings:     live.Warnings,
+			schema:       s,
 		}
 		return nil
 	})
@@ -258,7 +267,7 @@ func (pl *planner) planResource(ctx context.Context, addr string) error {
 	}
 	if !recorded {
 		null := value.NullVal(r.Schema.Type())
-		c = &Change{Address: addr, Type: r.Type, Prior: null, Observed: null}
+		c = &Change{Address: addr, Type: r.Type, Prior: null, Observed: null, schema: r.Schema}
 	}
 	c.DependsOn = pl.rev.Graph.DependsOn(addr)
 
@@ -372,17 +381,19 @@ func (pl *planner) planDelete(ctx context.Context, c *Change) error {
 	})
 }
 
-// drifted reports whether the live state differs from the record, by the
-// schema's rules: write-only values are never read back, and normalized
-// attributes compare by meaning.
-func drifted(s *schema.Schema, prior, observed value.Value) bool {
+// driftFields names the attributes whose live values differ from the
+// record, by the schema's rules: write-only values are never read back,
+// and normalized attributes compare by meaning.
+func driftFields(s *schema.Schema, prior, observed value.Value) []string {
 	if observed.IsNull() {
-		return true
+		return nil
 	}
-	for name, a := range s.Attributes {
+	var out []string
+	for _, name := range s.AttributeNames() {
+		a := s.Attributes[name]
 		if !a.WriteOnly && !a.Normalizer.Equivalent(prior.Attr(name), observed.Attr(name)) {
-			return true
+			out = append(out, name)
 		}
 	}
-	return false
+	return out
 }

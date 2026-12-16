@@ -30,7 +30,7 @@ fleetrd will make these changes:
 
 - **`pkg/value`**: the value model: types, unknown and sensitive values, and the canonical MessagePack encoding.
 - **`pkg/schema`**: attribute rules: required, optional, computed, create-only, write-only, sensitive, defaults and normalizers.
-- **`pkg/plan`**: the generic planner, which turns schema rules into create, update, replace and delete actions.
+- **`pkg/plan`**: the generic planner, which turns schema rules into create, update, replace and delete actions, and the plan document: the record of a plan that people review and approve, identified by a SHA-256 hash, with every secret replaced by a keyed digest.
 - **`proto/fleetrd/provider/v1`**: the provider protocol, a gRPC service.
 - **`pkg/providersdk`**: the kit for writing providers in Go. Authors implement Read, Create, Update and Delete; the SDK plans and serves.
 - **`pkg/providerhost`**: runs provider plugins and checks what they return.
