@@ -1,0 +1,9 @@
+action: no-op
+planned:
+  id: "thing-1"
+  name: "alpha"
+  password: null
+  policy: "{\"Statement\":[{\"Effect\":\"Allow\"}],\"Version\":\"2012-10-17\"}"
+  size: 2
+  tags: map{"env": "dev"}
+  zone: "zone-b"

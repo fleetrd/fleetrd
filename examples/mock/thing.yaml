@@ -1,0 +1,21 @@
+# A mock resource for trying fleetrd without a cloud account:
+#
+#   make demo
+#
+# The mock provider keeps everything in memory, so every plan is a create.
+apiVersion: mock.fleetrd.com/v1alpha1
+kind: Thing
+metadata:
+  name: example
+spec:
+  name: example-thing        # create-only: changing it replaces the thing
+  size: 3                    # optional, defaults to 1
+  tags:
+    env: dev
+    team: platform
+  password: correct-horse    # write-only: sent to the provider, never stored or shown
+  policy: |                  # compared as JSON, so reformatting isn't a change
+    {
+      "Version": "2012-10-17",
+      "Statement": [{"Effect": "Allow", "Action": "s3:GetObject"}]
+    }

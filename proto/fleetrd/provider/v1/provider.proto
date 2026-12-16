@@ -1,0 +1,258 @@
+syntax = "proto3";
+
+package fleetrd.provider.v1;
+
+option go_package = "github.com/fleetrd/fleetrd/proto/fleetrd/provider/v1;providerv1";
+
+// ProviderService is implemented by every fleetrd provider. The engine
+// calls it to learn the provider's resource types and to read, plan and
+// change resources. Providers compute their own plans; the engine never
+// infers one.
+//
+// Values travel as DynamicValue: fleetrd's MessagePack encoding (see pkg/value),
+// decoded against the type of the schema the field names. Problems the user
+// can act on come back as diagnostics; gRPC errors mean the call itself
+// failed.
+//
+// One provider process can serve many provider configurations, such as
+// several cloud accounts. The engine calls Configure with an ID it chooses,
+// then names that ID in each resource call. A provider that doesn't know
+// the ID, for example after a restart, returns FAILED_PRECONDITION, and the
+// engine calls Configure again.
+service ProviderService {
+  // GetSchema returns the schemas of the provider's configuration and of
+  // each resource type it serves.
+  rpc GetSchema(GetSchemaRequest) returns (GetSchemaResponse);
+
+  // ValidateConfig checks a resource's configuration before planning. The
+  // configuration may contain unknown values.
+  rpc ValidateConfig(ValidateConfigRequest) returns (ValidateConfigResponse);
+
+  // Configure prepares a provider configuration, such as credentials for
+  // one account, for use by later calls.
+  rpc Configure(ConfigureRequest) returns (ConfigureResponse);
+
+  // Read refreshes one resource's live state, or reports that it no longer
+  // exists.
+  rpc Read(ReadRequest) returns (ReadResponse);
+
+  // Plan computes what applying a configuration will do to one resource.
+  // It must have no side effects, and must work with read-only credentials.
+  rpc Plan(PlanRequest) returns (PlanResponse);
+
+  // Apply makes exactly one planned change and returns the new state.
+  rpc Apply(ApplyRequest) returns (ApplyResponse);
+
+  // Import adopts an existing object by its provider-specific ID.
+  rpc Import(ImportRequest) returns (ImportResponse);
+
+  // UpgradeState migrates stored state written under an older schema
+  // version to the current one.
+  rpc UpgradeState(UpgradeStateRequest) returns (UpgradeStateResponse);
+}
+
+// DynamicValue holds one value in fleetrd's MessagePack encoding.
+message DynamicValue {
+  bytes msgpack = 1;
+}
+
+// AttributePath addresses a value inside a resource, such as tags["env"].
+message AttributePath {
+  // Step is one step of a path.
+  message Step {
+    oneof selector {
+      // An object attribute.
+      string attribute = 1;
+      // A map key.
+      string key = 2;
+      // A list index.
+      int64 index = 3;
+    }
+  }
+  repeated Step steps = 1;
+}
+
+// Severity is how serious a diagnostic is.
+enum Severity {
+  SEVERITY_UNSPECIFIED = 0;
+  // The call failed.
+  SEVERITY_ERROR = 1;
+  // The call succeeded, but the user should know something.
+  SEVERITY_WARNING = 2;
+}
+
+// Diagnostic reports a problem the user can act on.
+message Diagnostic {
+  Severity severity = 1;
+  string summary = 2;
+  string detail = 3;
+  // The attribute the problem concerns, if any.
+  AttributePath attribute = 4;
+}
+
+// Schema describes one resource type or the provider's configuration.
+message Schema {
+  // Increases whenever stored state must be migrated.
+  int64 version = 1;
+  string description = 2;
+  // Sorted by name.
+  repeated Attribute attributes = 3;
+}
+
+// Attribute describes one top-level attribute and its rules.
+message Attribute {
+  string name = 1;
+  // The attribute's type in its JSON encoding, such as ["map","string"].
+  string type = 2;
+  string description = 3;
+  bool required = 4;
+  bool optional = 5;
+  bool computed = 6;
+  // A change replaces the resource.
+  bool create_only = 7;
+  // Sent to the provider but never read back or stored.
+  bool write_only = 8;
+  // Redacted wherever fleetrd shows or records it.
+  bool sensitive = 9;
+  // Used when an optional attribute isn't configured. Unset if there is no
+  // default.
+  DynamicValue default_value = 10;
+  // The name of the normalizer that recognizes equivalent values, if any.
+  // The provider applies it when planning; the engine only shows it.
+  string normalizer = 11;
+}
+
+// Action is what applying a plan does to one resource.
+enum Action {
+  ACTION_UNSPECIFIED = 0;
+  ACTION_NOOP = 1;
+  ACTION_CREATE = 2;
+  ACTION_UPDATE = 3;
+  // Delete and create again. The engine runs a replacement as separate
+  // delete and create calls to Apply.
+  ACTION_REPLACE = 4;
+  ACTION_DELETE = 5;
+}
+
+message GetSchemaRequest {}
+
+message GetSchemaResponse {
+  // The schema of the provider's configuration. Unset if it takes none.
+  Schema provider_config = 1;
+  // Resource schemas by type name, in the form <Kind>.<group>, such as
+  // Bucket.s3.aws. The group is relative to fleetrd's API domain.
+  map<string, Schema> resource_types = 2;
+  repeated Diagnostic diagnostics = 3;
+}
+
+message ValidateConfigRequest {
+  string type_name = 1;
+  DynamicValue config = 2;
+}
+
+message ValidateConfigResponse {
+  repeated Diagnostic diagnostics = 1;
+}
+
+message ConfigureRequest {
+  // Chosen by the engine, and named again in later calls.
+  string config_id = 1;
+  // The provider configuration, of the provider_config schema's type.
+  DynamicValue config = 2;
+}
+
+message ConfigureResponse {
+  repeated Diagnostic diagnostics = 1;
+}
+
+message ReadRequest {
+  string config_id = 1;
+  string type_name = 2;
+  // The last recorded state.
+  DynamicValue state = 3;
+  bytes private_data = 4;
+}
+
+message ReadResponse {
+  // The live state, or null if the resource no longer exists.
+  DynamicValue state = 1;
+  bytes private_data = 2;
+  repeated Diagnostic diagnostics = 3;
+}
+
+message PlanRequest {
+  string config_id = 1;
+  string type_name = 2;
+  // The last recorded state, or null for a resource fleetrd hasn't created.
+  DynamicValue prior_state = 3;
+  // The live state from Read, or null if the resource doesn't exist.
+  DynamicValue observed_state = 4;
+  // The configuration, or null if the resource should be deleted. It may
+  // contain unknown values.
+  DynamicValue desired_config = 5;
+  bytes prior_private_data = 6;
+}
+
+message PlanResponse {
+  Action action = 1;
+  // The state expected after apply, with unknown values for anything only
+  // the provider can decide.
+  DynamicValue planned_state = 2;
+  // The changed attributes that force replacement.
+  repeated AttributePath requires_replace = 3;
+  // Write-only attributes whose values will be sent. Their values never
+  // appear in planned_state.
+  repeated string write_only_changed = 4;
+  bytes planned_private_data = 5;
+  repeated Diagnostic diagnostics = 6;
+}
+
+message ApplyRequest {
+  string config_id = 1;
+  string type_name = 2;
+  // ACTION_CREATE, ACTION_UPDATE or ACTION_DELETE.
+  Action action = 3;
+  // The state before the change. Null for a create.
+  DynamicValue prior_state = 4;
+  // The state from the plan. Null for a delete.
+  DynamicValue planned_state = 5;
+  // The configuration with every value known. Null for a delete.
+  DynamicValue config = 6;
+  bytes planned_private_data = 7;
+}
+
+message ApplyResponse {
+  // The state after the change: null after a delete. Every value known in
+  // planned_state must be unchanged, and every unknown value must now be
+  // known.
+  DynamicValue new_state = 1;
+  bytes private_data = 2;
+  repeated Diagnostic diagnostics = 3;
+}
+
+message ImportRequest {
+  string config_id = 1;
+  string type_name = 2;
+  // The provider-specific ID of the object to adopt.
+  string id = 3;
+}
+
+message ImportResponse {
+  DynamicValue state = 1;
+  bytes private_data = 2;
+  repeated Diagnostic diagnostics = 3;
+}
+
+message UpgradeStateRequest {
+  string type_name = 1;
+  // The schema version the state was written with.
+  int64 version = 2;
+  // The state, encoded against that version's type.
+  bytes raw_state = 3;
+}
+
+message UpgradeStateResponse {
+  // The state, of the current schema's type.
+  DynamicValue upgraded_state = 1;
+  repeated Diagnostic diagnostics = 2;
+}

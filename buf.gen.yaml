@@ -1,0 +1,12 @@
+# Generates Go code next to the .proto files. Plugins run at the versions
+# pinned in tools/go.mod; run through `make generate`, which sets GOWORK=off.
+version: v2
+inputs:
+  - directory: proto
+plugins:
+  - local: ["go", "tool", "-modfile=tools/go.mod", "protoc-gen-go"]
+    out: proto
+    opt: paths=source_relative
+  - local: ["go", "tool", "-modfile=tools/go.mod", "protoc-gen-go-grpc"]
+    out: proto
+    opt: paths=source_relative

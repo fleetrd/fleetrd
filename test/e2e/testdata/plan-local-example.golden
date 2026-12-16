@@ -1,0 +1,20 @@
+fleetrd will make these changes:
+
+  + Thing.mock/example will be created
+      + id       = (known after apply)
+      + name     = "example-thing"
+      + password = (write-only value)
+      + policy   = <<EOT
+          {
+            "Version": "2012-10-17",
+            "Statement": [{"Effect": "Allow", "Action": "s3:GetObject"}]
+          }
+        EOT
+      + size     = 3
+      + tags     = {
+          "env"  = "dev"
+          "team" = "platform"
+        }
+      + zone     = (known after apply)
+
+Plan: 1 to create, 0 to update, 0 to replace, 0 to delete.

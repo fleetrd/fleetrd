@@ -1,0 +1,24 @@
+fleetrd will make these changes:
+
+  ~ Thing.mock/alpha will be updated in place
+      ~ network  = {
+          ~ public = false -> true
+            # (1 unchanged attribute hidden)
+        }
+      ~ password = (write-only value changed)
+      + policy   = (known after apply)
+      ~ ports    = [
+          - 80
+          + 8443
+            # (1 unchanged element hidden)
+        ]
+      ~ size     = 2 -> 5
+      ~ tags     = {
+          ~ "env"   = "dev" -> "prod"
+          - "owner" = "platform" -> null
+          + "team"  = "infra"
+        }
+      ~ token    = (sensitive value)
+        # (2 unchanged attributes hidden)
+
+Plan: 0 to create, 1 to update, 0 to replace, 0 to delete.

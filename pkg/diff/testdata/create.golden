@@ -1,0 +1,21 @@
+fleetrd will make these changes:
+
+  + Thing.mock/example will be created
+      + id       = (known after apply)
+      + name     = "example"
+      + network  = {
+          cidr   = "10.1.0.0/16"
+          public = true
+        }
+      + password = (write-only value)
+      + ports    = [
+          443
+        ]
+      + size     = 3
+      + tags     = {
+          "env"  = "dev"
+          "team" = "infra"
+        }
+      + token    = (sensitive value)
+
+Plan: 1 to create, 0 to update, 0 to replace, 0 to delete.

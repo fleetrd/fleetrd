@@ -1,0 +1,21 @@
+fleetrd will make these changes:
+
+  - Thing.mock/alpha will be deleted
+      - id      = "thing-1"
+      - name    = "alpha"
+      - network = {
+          cidr   = "10.0.0.0/16"
+          public = false
+        }
+      - ports   = [
+          80
+          443
+        ]
+      - size    = 2
+      - tags    = {
+          "env"   = "dev"
+          "owner" = "platform"
+        }
+      - token   = (sensitive value)
+
+Plan: 0 to create, 0 to update, 0 to replace, 1 to delete.

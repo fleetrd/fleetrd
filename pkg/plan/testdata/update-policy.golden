@@ -1,0 +1,9 @@
+action: update
+planned:
+  id: "thing-1"
+  name: "alpha"
+  password: null
+  policy: "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\"}]}"
+  size: 2
+  tags: map{"env": "dev"}
+  zone: "zone-b"

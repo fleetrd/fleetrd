@@ -1,0 +1,9 @@
+action: create
+planned:
+  id: (unknown)
+  name: "alpha"
+  password: null
+  policy: null
+  size: 1
+  tags: null
+  zone: (unknown)
