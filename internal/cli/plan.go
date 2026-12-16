@@ -125,38 +125,25 @@ func planLocal(ctx context.Context, path string, opts planOptions, stderr io.Wri
 		report(stderr, "provider "+name, warnings)
 	}
 
-	order, err := rev.Graph.Order()
+	pl, err := rev.Plan(ctx, nil, engine.Options{Provider: func(typeName string) (*engine.Provider, error) {
+		name := providerName(typeName)
+		return &engine.Provider{Name: name, Client: clients[name], ConfigID: configID}, nil
+	}})
 	if err != nil {
 		return nil, err
 	}
 	var changes []diff.Change
-	for _, addr := range order {
-		r := rev.Resources[addr]
-		client := clients[providerName(r.Type)]
-		warnings, err := client.ValidateConfig(ctx, r.Type, r.Config)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %s: %w", r.Source, addr, err)
-		}
-		report(stderr, addr, warnings)
-
-		null := value.NullVal(r.Schema.Type())
-		p, err := client.Plan(ctx, providerhost.PlanRequest{
-			ConfigID: configID, TypeName: r.Type, Prior: null, Observed: null, Desired: r.Config,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("%s: planning %s: %w", r.Source, addr, err)
-		}
-		report(stderr, addr, p.Warnings)
+	for _, c := range pl.Changes {
+		report(stderr, c.Address, c.Warnings)
 		changes = append(changes, diff.Change{
-			Address:          addr,
-			Action:           p.Action,
-			Before:           null,
-			After:            p.Planned,
-			RequiresReplace:  p.RequiresReplace,
-			WriteOnlyChanged: p.WriteOnlyChanged,
+			Address:          c.Address,
+			Action:           c.Action,
+			Before:           c.Prior,
+			After:            c.Planned,
+			RequiresReplace:  c.RequiresReplace,
+			WriteOnlyChanged: c.WriteOnlyChanged,
 		})
 	}
-	slices.SortFunc(changes, func(a, b diff.Change) int { return strings.Compare(a.Address, b.Address) })
 	return changes, nil
 }
 

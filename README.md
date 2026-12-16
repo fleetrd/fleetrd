@@ -37,7 +37,7 @@ fleetrd will make these changes:
 - **`test/conformance`**: the conformance suite, which checks that a provider follows the protocol's rules.
 - **`pkg/render`**: reads resource manifests from YAML, including the bindings that set one resource's fields from another's.
 - **`pkg/graph`**: orders resources by what they depend on, and walks them in parallel.
-- **`pkg/engine`**: the engine. So far it checks a revision's manifests and bindings against provider schemas, and builds the dependency graph.
+- **`pkg/engine`**: the engine. It checks a revision's manifests and bindings against provider schemas, builds the dependency graph, and plans: it refreshes recorded resources, resolves bindings and works out every change, including deletes for resources the revision no longer has.
 - **`pkg/diff`**: renders plans for review.
 - **`providers/mock`**: the mock provider, a separate Go module.
 - **`cmd/fleetrd`**: the CLI.

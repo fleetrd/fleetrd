@@ -14,26 +14,6 @@ import (
 	"github.com/fleetrd/fleetrd/pkg/value"
 )
 
-var schemas = map[string]*schema.Schema{
-	"Role.iam.test": {Attributes: map[string]*schema.Attribute{
-		"name":    {Type: value.String, Required: true, CreateOnly: true},
-		"arn":     {Type: value.String, Computed: true},
-		"token":   {Type: value.String, Computed: true, Sensitive: true},
-		"secret":  {Type: value.String, Optional: true, WriteOnly: true},
-		"maxSecs": {Type: value.Number, Optional: true},
-	}},
-	"Policy.iam.test": {Attributes: map[string]*schema.Attribute{
-		"id":      {Type: value.String, Computed: true},
-		"roleArn": {Type: value.String, Required: true},
-		"tags":    {Type: value.Map(value.String), Optional: true},
-		"extra":   {Type: value.Dynamic, Optional: true},
-	}},
-	"Bucket.s3.other": {Attributes: map[string]*schema.Attribute{
-		"name":  {Type: value.String, Required: true},
-		"owner": {Type: value.String, Optional: true},
-	}},
-}
-
 func schemaOf(typeName string) (*schema.Schema, error) {
 	if s, ok := schemas[typeName]; ok {
 		return s, nil
