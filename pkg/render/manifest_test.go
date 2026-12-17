@@ -195,11 +195,35 @@ func TestDeletionPolicy(t *testing.T) {
 		"{name: a, labels: x}":                                          "metadata.labels must be a mapping",
 		"{name: a, annotations: {fleetrd.com/deletion-policy: true}}":   `metadata.annotations["fleetrd.com/deletion-policy"] must be a string; quote it`,
 		"{name: a, annotations: {fleetrd.com/deletion-policy: retain}}": `metadata.annotations["fleetrd.com/deletion-policy"]: "retain" isn't a deletion policy; use Delete or Retain`,
-		"{name: a, annotations: {fleetrd.com/deletion-polcy: Retain}}":  `metadata.annotations: unknown annotation "fleetrd.com/deletion-polcy"; fleetrd reads fleetrd.com/deletion-policy`,
+		"{name: a, annotations: {fleetrd.com/deletion-polcy: Retain}}":  `metadata.annotations: unknown annotation "fleetrd.com/deletion-polcy"; fleetrd reads fleetrd.com/deletion-policy and fleetrd.com/replacement-policy`,
 	} {
 		_, err := Parse(strings.NewReader(head+"metadata: "+meta+"\n"), "x.yaml")
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want an error containing %q", meta, err, want)
 		}
+	}
+}
+
+func TestReplacementPolicy(t *testing.T) {
+	head := "apiVersion: mock.fleetrd.com/v1alpha1\nkind: Thing\n"
+	for meta, want := range map[string]ReplacementPolicy{
+		"{name: a}": ReplacementPolicyDeleteBeforeCreate,
+		"{name: a, annotations: {fleetrd.com/replacement-policy: DeleteBeforeCreate}}": ReplacementPolicyDeleteBeforeCreate,
+		"{name: a, annotations: {fleetrd.com/replacement-policy: CreateBeforeDelete}}": ReplacementPolicyCreateBeforeDelete,
+	} {
+		ms, err := Parse(strings.NewReader(head+"metadata: "+meta+"\n"), "x.yaml")
+		if err != nil {
+			t.Errorf("%s: %v", meta, err)
+			continue
+		}
+		if got := ms[0].ReplacementPolicy; got != want {
+			t.Errorf("%s: replacement policy %q, want %q", meta, got, want)
+		}
+	}
+
+	_, err := Parse(strings.NewReader(head+"metadata: {name: a, annotations: {fleetrd.com/replacement-policy: CreateFirst}}\n"), "x.yaml")
+	want := `metadata.annotations["fleetrd.com/replacement-policy"]: "CreateFirst" isn't a replacement policy; use DeleteBeforeCreate or CreateBeforeDelete`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("%v, want an error containing %q", err, want)
 	}
 }

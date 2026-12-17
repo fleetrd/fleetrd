@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/fleetrd/fleetrd/pkg/schema"
 	"github.com/fleetrd/fleetrd/pkg/value"
@@ -79,4 +81,86 @@ func (rs *ResourceState) decode(ctx context.Context, p *Provider, s *schema.Sche
 		return value.Value{}, fmt.Errorf("upgrading recorded state from schema version %d returned no state", rs.SchemaVersion)
 	}
 	return res.State, nil
+}
+
+// DeposedSuffix ends the address of a record kept for an old object that
+// a create-before-delete replacement has replaced but not yet deleted,
+// such as Role.iam.aws/app#deposed. If the run stops before deleting it,
+// the next plan does. Resource names can't contain '#', so the address
+// can't belong to a resource.
+const DeposedSuffix = "#deposed"
+
+func (rs *ResourceState) clone() *ResourceState {
+	if rs == nil {
+		return nil
+	}
+	out := *rs
+	out.Raw = slices.Clone(rs.Raw)
+	out.Private = slices.Clone(rs.Private)
+	out.DependsOn = slices.Clone(rs.DependsOn)
+	return &out
+}
+
+func (rs *ResourceState) equal(o *ResourceState) bool {
+	if rs == nil || o == nil {
+		return rs == o
+	}
+	return rs.Type == o.Type && rs.SchemaVersion == o.SchemaVersion &&
+		bytes.Equal(rs.Raw, o.Raw) && bytes.Equal(rs.Private, o.Private) &&
+		slices.Equal(rs.DependsOn, o.DependsOn) && rs.Retain == o.Retain
+}
+
+// Store keeps a Stack's recorded state. Apply records each change in it as
+// soon as the change is made, so a run that stops part way still leaves a
+// record of everything it did.
+type Store interface {
+	// Load returns the recorded state, which the caller may change.
+	Load(ctx context.Context) (*State, error)
+
+	// Record changes several records at once: each address in records
+	// gets its new record, or loses its record if the new one is nil.
+	Record(ctx context.Context, records map[string]*ResourceState) error
+}
+
+// MemoryStore is a Store that keeps state in memory.
+type MemoryStore struct {
+	mu        sync.Mutex
+	resources map[string]*ResourceState
+}
+
+// NewMemoryStore returns a store that starts with a copy of st, which may
+// be nil.
+func NewMemoryStore(st *State) *MemoryStore {
+	m := &MemoryStore{resources: map[string]*ResourceState{}}
+	if st != nil {
+		for addr, rs := range st.Resources {
+			m.resources[addr] = rs.clone()
+		}
+	}
+	return m
+}
+
+// Load returns a copy of the recorded state.
+func (m *MemoryStore) Load(context.Context) (*State, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := &State{Resources: make(map[string]*ResourceState, len(m.resources))}
+	for addr, rs := range m.resources {
+		st.Resources[addr] = rs.clone()
+	}
+	return st, nil
+}
+
+// Record changes the records, all at once.
+func (m *MemoryStore) Record(_ context.Context, records map[string]*ResourceState) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for addr, rs := range records {
+		if rs == nil {
+			delete(m.resources, addr)
+		} else {
+			m.resources[addr] = rs.clone()
+		}
+	}
+	return nil
 }

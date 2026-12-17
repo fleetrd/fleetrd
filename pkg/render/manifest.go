@@ -53,6 +53,10 @@ type Manifest struct {
 	// manifest is removed, from the DeletionPolicyAnnotation.
 	DeletionPolicy DeletionPolicy
 
+	// ReplacementPolicy is the order of the steps when the resource is
+	// replaced, from the ReplacementPolicyAnnotation.
+	ReplacementPolicy ReplacementPolicy
+
 	// Source is where the manifest starts, as file:line.
 	Source string
 }
@@ -81,6 +85,43 @@ const (
 	// managing it.
 	DeletionPolicyRetain DeletionPolicy = "Retain"
 )
+
+// ReplacementPolicyAnnotation sets the order in which a resource is
+// replaced, when a change can't be made in place:
+//
+//	metadata:
+//	  name: web
+//	  annotations:
+//	    fleetrd.com/replacement-policy: CreateBeforeDelete
+//
+// Creating the new object first avoids a gap in service, but the old and
+// new objects must be able to exist at once: two objects with the same
+// unique name can't.
+const ReplacementPolicyAnnotation = "fleetrd.com/replacement-policy"
+
+// ReplacementPolicy is the order of the steps of a replacement.
+type ReplacementPolicy string
+
+const (
+	// ReplacementPolicyDeleteBeforeCreate deletes the old object, then
+	// creates the new one. It is the default.
+	ReplacementPolicyDeleteBeforeCreate ReplacementPolicy = "DeleteBeforeCreate"
+
+	// ReplacementPolicyCreateBeforeDelete creates the new object, moves
+	// the resources that take values from it over, then deletes the old
+	// one.
+	ReplacementPolicyCreateBeforeDelete ReplacementPolicy = "CreateBeforeDelete"
+)
+
+// policies are the annotations fleetrd reads: what each sets, and the
+// values it takes, the default first.
+var policies = map[string]struct {
+	what   string
+	values []string
+}{
+	DeletionPolicyAnnotation:    {"deletion policy", []string{string(DeletionPolicyDelete), string(DeletionPolicyRetain)}},
+	ReplacementPolicyAnnotation: {"replacement policy", []string{string(ReplacementPolicyDeleteBeforeCreate), string(ReplacementPolicyCreateBeforeDelete)}},
+}
 
 // Binding sets a field of a resource's configuration to the value of a
 // field of another resource's state, such as a role's ARN, known once
@@ -270,9 +311,18 @@ func manifestFrom(data any) (Manifest, error) {
 	if m.Annotations, err = stringMap(meta["annotations"], "metadata.annotations"); err != nil {
 		return Manifest{}, err
 	}
-	if m.DeletionPolicy, err = deletionPolicy(m.Annotations); err != nil {
+	if err := checkAnnotations(m.Annotations); err != nil {
 		return Manifest{}, err
 	}
+	deletion, err := policy(m.Annotations, DeletionPolicyAnnotation)
+	if err != nil {
+		return Manifest{}, err
+	}
+	replacement, err := policy(m.Annotations, ReplacementPolicyAnnotation)
+	if err != nil {
+		return Manifest{}, err
+	}
+	m.DeletionPolicy, m.ReplacementPolicy = DeletionPolicy(deletion), ReplacementPolicy(replacement)
 	switch spec := top["spec"].(type) {
 	case nil:
 		m.Spec = map[string]any{}
@@ -313,24 +363,30 @@ func stringMap(data any, at string) (map[string]string, error) {
 	return out, nil
 }
 
-// deletionPolicy reads the deletion policy from annotations, and rejects
-// any other annotation in fleetrd's domain, which is likely a typo.
-func deletionPolicy(annotations map[string]string) (DeletionPolicy, error) {
-	for k := range annotations {
-		if strings.HasPrefix(k, "fleetrd.com/") && k != DeletionPolicyAnnotation {
-			return "", fmt.Errorf("metadata.annotations: unknown annotation %q; fleetrd reads %s", k, DeletionPolicyAnnotation)
+// checkAnnotations rejects annotations in fleetrd's domain that fleetrd
+// doesn't read, which are likely typos.
+func checkAnnotations(annotations map[string]string) error {
+	for _, k := range slices.Sorted(maps.Keys(annotations)) {
+		if _, known := policies[k]; strings.HasPrefix(k, "fleetrd.com/") && !known {
+			return fmt.Errorf("metadata.annotations: unknown annotation %q; fleetrd reads %s",
+				k, strings.Join(slices.Sorted(maps.Keys(policies)), " and "))
 		}
 	}
-	v, ok := annotations[DeletionPolicyAnnotation]
+	return nil
+}
+
+// policy returns the value of the policy annotation key, or its default.
+func policy(annotations map[string]string, key string) (string, error) {
+	p := policies[key]
+	v, ok := annotations[key]
 	if !ok {
-		return DeletionPolicyDelete, nil
+		return p.values[0], nil
 	}
-	switch p := DeletionPolicy(v); p {
-	case DeletionPolicyDelete, DeletionPolicyRetain:
-		return p, nil
+	if !slices.Contains(p.values, v) {
+		return "", fmt.Errorf("metadata.annotations[%q]: %q isn't a %s; use %s",
+			key, v, p.what, strings.Join(p.values, " or "))
 	}
-	return "", fmt.Errorf("metadata.annotations[%q]: %q isn't a deletion policy; use %s or %s",
-		DeletionPolicyAnnotation, v, DeletionPolicyDelete, DeletionPolicyRetain)
+	return v, nil
 }
 
 func parseBindings(data any, apiVersion string) ([]Binding, error) {

@@ -15,11 +15,14 @@ import (
 
 var testKey = bytes.Repeat([]byte{0x5a}, plan.MinKeySize)
 
-// changedStack renames the role, which replaces it, and sets its secret.
+// changedStack renames the role, which replaces it, creating the new role
+// first, and sets its secret.
 var changedStack = []string{`
 apiVersion: iam.test.fleetrd.com/v1alpha1
 kind: Role
-metadata: {name: app}
+metadata:
+  name: app
+  annotations: {fleetrd.com/replacement-policy: CreateBeforeDelete}
 spec: {name: app2, maxSecs: 3600, secret: s3cret}
 `, `
 apiVersion: iam.test.fleetrd.com/v1alpha1
@@ -103,6 +106,7 @@ func renderDocument(t *testing.T, doc *plan.Plan) string {
 			}
 		}
 		line("forget", r.Forget)
+		line("create before delete", r.CreateBeforeDelete)
 		line("drift", r.Drift)
 		line("drift fields", r.DriftFields)
 		line("observation", r.Observation)

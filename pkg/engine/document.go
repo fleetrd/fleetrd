@@ -28,15 +28,16 @@ func (p *Plan) Document(key []byte) (*plan.Plan, error) {
 	doc := &plan.Plan{Revision: p.rev.digest(r)}
 	for _, c := range p.Changes {
 		rc := plan.ResourceChange{
-			Address:          c.Address,
-			Type:             c.Type,
-			Action:           c.Action,
-			Forget:           c.Forget,
-			Drift:            c.Drift,
-			DriftFields:      c.DriftFields,
-			DependsOn:        c.DependsOn,
-			WriteOnlyChanged: c.WriteOnlyChanged,
-			Fields:           fieldChanges(r, c),
+			Address:            c.Address,
+			Type:               c.Type,
+			Action:             c.Action,
+			Forget:             c.Forget,
+			CreateBeforeDelete: c.CreateBeforeDelete,
+			Drift:              c.Drift,
+			DriftFields:        c.DriftFields,
+			DependsOn:          c.DependsOn,
+			WriteOnlyChanged:   c.WriteOnlyChanged,
+			Fields:             fieldChanges(r, c),
 		}
 		if !c.Prior.IsNull() {
 			rc.Observation = r.Digest("observation "+c.Address, c.Observed)
@@ -91,8 +92,9 @@ func attrOrNull(v value.Value, name string, a *schema.Attribute) value.Value {
 }
 
 // digest returns a keyed digest of the revision: every resource, with its
-// configuration, bindings and deletion policy. Where manifests came from
-// doesn't count, so moving one to another file changes nothing.
+// configuration, bindings, and deletion and replacement policies. Where
+// manifests came from doesn't count, so moving one to another file
+// changes nothing.
 func (rev *Revision) digest(r *plan.Redactor) string {
 	bindingType := value.Object(map[string]value.Type{"field": value.String, "from": value.String, "fromField": value.String})
 	resources := map[string]value.Value{}
@@ -107,10 +109,11 @@ func (rev *Revision) digest(r *plan.Redactor) string {
 			})
 		}
 		resources[addr] = value.ObjectVal(map[string]value.Value{
-			"type":     value.StringVal(res.Type),
-			"config":   res.Config,
-			"bindings": value.ListVal(bindingType, bs...),
-			"retain":   value.BoolVal(res.Retain),
+			"type":               value.StringVal(res.Type),
+			"config":             res.Config,
+			"bindings":           value.ListVal(bindingType, bs...),
+			"retain":             value.BoolVal(res.Retain),
+			"createBeforeDelete": value.BoolVal(res.CreateBeforeDelete),
 		})
 	}
 	return r.Digest("revision", value.ObjectVal(resources))

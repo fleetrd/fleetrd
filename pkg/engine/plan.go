@@ -25,7 +25,7 @@ type Provider struct {
 	ConfigID string
 }
 
-// Options configures planning.
+// Options configures planning and applying.
 type Options struct {
 	// Provider returns the provider that serves a resource type.
 	Provider func(typeName string) (*Provider, error)
@@ -84,6 +84,10 @@ type Change struct {
 	RequiresReplace  []value.Path
 	WriteOnlyChanged []string
 
+	// CreateBeforeDelete means a replacement creates the new object before
+	// it deletes the old one, as the resource's replacement policy says.
+	CreateBeforeDelete bool
+
 	// PriorPrivate is the provider's private data as of the refresh, and
 	// PlannedPrivate what it planned with.
 	PriorPrivate   []byte
@@ -96,6 +100,8 @@ type Change struct {
 	Warnings []providerhost.Diagnostic
 
 	schema *schema.Schema
+	record *ResourceState // as recorded, or nil for a new resource
+	config value.Value    // the configuration planned with, bindings resolved
 }
 
 // Plan works out what applying the revision would change, given the
@@ -117,7 +123,7 @@ func (rev *Revision) Plan(ctx context.Context, prior *State, opts Options) (*Pla
 	}
 	pl := &planner{
 		rev: rev, prior: prior, opts: opts,
-		limits:  map[string]chan struct{}{},
+		limit:   newLimiter(opts.Parallelism),
 		changes: map[string]*Change{},
 		errs:    map[string]error{},
 	}
@@ -147,6 +153,9 @@ func (rev *Revision) Plan(ctx context.Context, prior *State, opts Options) (*Pla
 	for _, addr := range slices.Sorted(maps.Keys(pl.changes)) {
 		out.Changes = append(out.Changes, pl.changes[addr])
 	}
+	if _, _, err := out.steps(); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -155,25 +164,35 @@ type planner struct {
 	prior *State
 	opts  Options
 
+	limit   *limiter
 	mu      sync.Mutex
-	limits  map[string]chan struct{} // by provider name
-	changes map[string]*Change       // by address
-	errs    map[string]error         // refresh and removal failures, by address
+	changes map[string]*Change // by address
+	errs    map[string]error   // refresh and removal failures, by address
+}
+
+// limiter limits the calls in flight to each provider.
+type limiter struct {
+	n    int
+	mu   sync.Mutex
+	sems map[string]chan struct{} // by provider name
+}
+
+func newLimiter(n int) *limiter {
+	if n < 1 {
+		n = DefaultParallelism
+	}
+	return &limiter{n: n, sems: map[string]chan struct{}{}}
 }
 
 // call runs f once the provider has room for another call.
-func (pl *planner) call(ctx context.Context, p *Provider, f func() error) error {
-	pl.mu.Lock()
-	sem, ok := pl.limits[p.Name]
+func (l *limiter) call(ctx context.Context, p *Provider, f func() error) error {
+	l.mu.Lock()
+	sem, ok := l.sems[p.Name]
 	if !ok {
-		n := pl.opts.Parallelism
-		if n < 1 {
-			n = DefaultParallelism
-		}
-		sem = make(chan struct{}, n)
-		pl.limits[p.Name] = sem
+		sem = make(chan struct{}, l.n)
+		l.sems[p.Name] = sem
 	}
-	pl.mu.Unlock()
+	l.mu.Unlock()
 	select {
 	case sem <- struct{}{}:
 	case <-ctx.Done():
@@ -183,11 +202,13 @@ func (pl *planner) call(ctx context.Context, p *Provider, f func() error) error 
 	return f()
 }
 
-func (pl *planner) provider(ctx context.Context, typeName string) (*Provider, *schema.Schema, error) {
-	if pl.opts.Provider == nil {
+// provider returns the provider that serves typeName, and the type's
+// schema as the provider has it now.
+func (o Options) provider(ctx context.Context, typeName string) (*Provider, *schema.Schema, error) {
+	if o.Provider == nil {
 		return nil, nil, errors.New("engine: Options.Provider is nil")
 	}
-	p, err := pl.opts.Provider(typeName)
+	p, err := o.Provider(typeName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -223,12 +244,12 @@ func (pl *planner) refresh(ctx context.Context) {
 }
 
 func (pl *planner) refreshOne(ctx context.Context, addr string, rs *ResourceState) (*Change, error) {
-	p, s, err := pl.provider(ctx, rs.Type)
+	p, s, err := pl.opts.provider(ctx, rs.Type)
 	if err != nil {
 		return nil, err
 	}
 	var c *Change
-	err = pl.call(ctx, p, func() error {
+	err = pl.limit.call(ctx, p, func() error {
 		priorState, err := rs.decode(ctx, p, s)
 		if err != nil {
 			return err
@@ -248,6 +269,7 @@ func (pl *planner) refreshOne(ctx context.Context, addr string, rs *ResourceStat
 			DriftFields:  drift,
 			Warnings:     live.Warnings,
 			schema:       s,
+			record:       rs.clone(),
 		}
 		return nil
 	})
@@ -271,15 +293,20 @@ func (pl *planner) planResource(ctx context.Context, addr string) error {
 	}
 	c.DependsOn = pl.rev.Graph.DependsOn(addr)
 
-	desired, err := pl.resolve(r)
+	desired, err := r.resolve(func(addr string) value.Value {
+		pl.mu.Lock()
+		defer pl.mu.Unlock()
+		return pl.changes[addr].Planned
+	})
 	if err != nil {
 		return err
 	}
-	p, _, err := pl.provider(ctx, r.Type)
+	c.config = desired
+	p, _, err := pl.opts.provider(ctx, r.Type)
 	if err != nil {
 		return err
 	}
-	return pl.call(ctx, p, func() error {
+	return pl.limit.call(ctx, p, func() error {
 		warnings, err := p.Client.ValidateConfig(ctx, r.Type, desired)
 		if err != nil {
 			return err
@@ -292,20 +319,19 @@ func (pl *planner) planResource(ctx context.Context, addr string) error {
 		if err != nil {
 			return err
 		}
+		c.CreateBeforeDelete = r.CreateBeforeDelete && rp.Action == plan.ActionReplace
 		pl.fill(c, rp)
 		return nil
 	})
 }
 
 // resolve returns r's configuration with each binding's value taken from
-// the planned state of the resource it names.
-func (pl *planner) resolve(r *Resource) (value.Value, error) {
+// the state of the resource it names, which stateOf returns: planned when
+// planning, applied when applying.
+func (r *Resource) resolve(stateOf func(addr string) value.Value) (value.Value, error) {
 	cfg := r.Config
 	for _, b := range r.Bindings {
-		pl.mu.Lock()
-		src := pl.changes[b.From]
-		pl.mu.Unlock()
-		v, err := b.FromField.Get(src.Planned)
+		v, err := b.FromField.Get(stateOf(b.From))
 		if err == nil {
 			cfg, err = b.Field.Set(cfg, v)
 		}
@@ -361,11 +387,11 @@ func (pl *planner) planRemoved(ctx context.Context) {
 }
 
 func (pl *planner) planDelete(ctx context.Context, c *Change) error {
-	p, s, err := pl.provider(ctx, c.Type)
+	p, s, err := pl.opts.provider(ctx, c.Type)
 	if err != nil {
 		return err
 	}
-	return pl.call(ctx, p, func() error {
+	return pl.limit.call(ctx, p, func() error {
 		rp, err := p.Client.Plan(ctx, providerhost.PlanRequest{
 			ConfigID: p.ConfigID, TypeName: c.Type,
 			Prior: c.Prior, Observed: c.Observed, Desired: value.NullVal(s.Type()), PriorPrivate: c.PriorPrivate,

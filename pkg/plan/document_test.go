@@ -27,7 +27,7 @@ func testDocument(t *testing.T) *Plan {
 		Revision: "hmac-sha256:00",
 		Resources: []ResourceChange{
 			{
-				Address: "Thing.mock/b", Type: "Thing.mock", Action: ActionReplace,
+				Address: "Thing.mock/b", Type: "Thing.mock", Action: ActionReplace, CreateBeforeDelete: true,
 				Drift: true, DriftFields: []string{"size", "name"},
 				Observation: "hmac-sha256:01", DependsOn: []string{"Thing.mock/a"},
 				Fields: []FieldChange{
@@ -138,7 +138,7 @@ func TestDocumentDecodeErrors(t *testing.T) {
 			"revision":      value.StringVal("r"),
 			"resources": value.ListVal(resourceType, value.ObjectVal(map[string]value.Value{
 				"address": value.StringVal("Thing.mock/a"), "type": value.StringVal("Thing.mock"),
-				"action": value.StringVal("no-op"), "forget": value.BoolVal(false), "drift": value.BoolVal(false),
+				"action": value.StringVal("no-op"), "forget": value.BoolVal(false), "createFirst": value.BoolVal(false), "drift": value.BoolVal(false),
 				"driftFields": value.NullVal(value.List(value.String)), "observation": value.StringVal(""),
 				"dependsOn": value.NullVal(value.List(value.String)), "fields": value.NullVal(value.List(fieldType)),
 				"requiresReplace": value.NullVal(value.List(value.String)), "writeOnlyChanged": value.NullVal(value.List(value.String)),

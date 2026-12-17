@@ -41,6 +41,10 @@ type ResourceChange struct {
 	// Retain, or it was already deleted outside fleetrd.
 	Forget bool
 
+	// CreateBeforeDelete means a replacement creates the new object
+	// before it deletes the old one, rather than after.
+	CreateBeforeDelete bool
+
 	// Drift reports that the live resource no longer matches fleetrd's
 	// record, and DriftFields names the attributes changed outside
 	// fleetrd. Drift with no fields means the resource was deleted.
@@ -87,6 +91,7 @@ var (
 		"type":             value.String,
 		"action":           value.String,
 		"forget":           value.Bool,
+		"createFirst":      value.Bool,
 		"drift":            value.Bool,
 		"driftFields":      value.List(value.String),
 		"observation":      value.String,
@@ -132,6 +137,7 @@ func (p *Plan) MarshalBinary() ([]byte, error) {
 			"type":             value.StringVal(r.Type),
 			"action":           value.StringVal(r.Action.String()),
 			"forget":           value.BoolVal(r.Forget),
+			"createFirst":      value.BoolVal(r.CreateBeforeDelete),
 			"drift":            value.BoolVal(r.Drift),
 			"driftFields":      sortedList(r.DriftFields),
 			"observation":      value.StringVal(r.Observation),
@@ -179,16 +185,17 @@ func (p *Plan) UnmarshalBinary(data []byte) error {
 			return err
 		}
 		rc := ResourceChange{
-			Address:          docString(r.Attr("address")),
-			Type:             docString(r.Attr("type")),
-			Action:           action,
-			Forget:           docBool(r.Attr("forget")),
-			Drift:            docBool(r.Attr("drift")),
-			DriftFields:      docStrings(r.Attr("driftFields")),
-			Observation:      docString(r.Attr("observation")),
-			DependsOn:        docStrings(r.Attr("dependsOn")),
-			RequiresReplace:  docStrings(r.Attr("requiresReplace")),
-			WriteOnlyChanged: docStrings(r.Attr("writeOnlyChanged")),
+			Address:            docString(r.Attr("address")),
+			Type:               docString(r.Attr("type")),
+			Action:             action,
+			Forget:             docBool(r.Attr("forget")),
+			CreateBeforeDelete: docBool(r.Attr("createFirst")),
+			Drift:              docBool(r.Attr("drift")),
+			DriftFields:        docStrings(r.Attr("driftFields")),
+			Observation:        docString(r.Attr("observation")),
+			DependsOn:          docStrings(r.Attr("dependsOn")),
+			RequiresReplace:    docStrings(r.Attr("requiresReplace")),
+			WriteOnlyChanged:   docStrings(r.Attr("writeOnlyChanged")),
 		}
 		for _, f := range docElems(r.Attr("fields")) {
 			rc.Fields = append(rc.Fields, FieldChange{Name: docString(f.Attr("name")), Before: f.Attr("before"), After: f.Attr("after")})

@@ -48,13 +48,51 @@ type cloud struct {
 	mu      sync.Mutex
 	objects map[string]value.Value
 	next    int
+	journal *journal
 
-	// fail makes calls fail: "read <id>" reading an object, and
-	// "plan <name>" planning one whose name attribute is name.
+	// fail makes calls fail: "read <id>" reading an object, "plan <name>"
+	// planning one whose name attribute is name, a journal entry such as
+	// "create Role app" creating one, and "update <id>" and "delete <id>"
+	// changing one.
 	fail map[string]error
 
 	// onRead, if set, runs at the start of every read.
 	onRead func()
+
+	// tamper, if set, changes the state that creates and updates return.
+	tamper func(typeName string, v value.Value) value.Value
+
+	// modify, if set, changes plans.
+	modify func(typeName string, req providersdk.ModifyPlanRequest, p *plan.ResourcePlan)
+}
+
+// journal lists the changes the providers make, in order, such as
+// "create Role app" or "update Policy".
+type journal struct {
+	mu      sync.Mutex
+	entries []string
+
+	// onEntry, if set, runs as each change starts.
+	onEntry func(entry string)
+}
+
+func (j *journal) add(entry string) {
+	j.mu.Lock()
+	j.entries = append(j.entries, entry)
+	f := j.onEntry
+	j.mu.Unlock()
+	if f != nil {
+		f(entry)
+	}
+}
+
+// take returns the entries so far, and starts a new list.
+func (j *journal) take() []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := j.entries
+	j.entries = nil
+	return out
 }
 
 func (c *cloud) failure(key string) error {
@@ -84,8 +122,25 @@ func (c *cloud) remove(id string) {
 
 // kind serves one resource type from a cloud.
 type kind struct {
-	c *cloud
-	s *schema.Schema
+	c    *cloud
+	s    *schema.Schema
+	name string
+}
+
+// entry describes a change to v for the journal.
+func (k *kind) entry(op string, v value.Value) string {
+	kindName, _, _ := strings.Cut(k.name, ".")
+	if _, named := k.s.Attributes["name"]; named && !v.IsNull() {
+		return fmt.Sprintf("%s %s %s", op, kindName, v.Attr("name").UnmarkDeep().AsString())
+	}
+	return op + " " + kindName
+}
+
+func (k *kind) tampered(v value.Value) value.Value {
+	if k.c.tamper == nil {
+		return v
+	}
+	return k.c.tamper(k.name, v)
 }
 
 func (k *kind) Schema() *schema.Schema { return k.s }
@@ -127,23 +182,40 @@ func (k *kind) stored(config, prior value.Value) value.Value {
 }
 
 func (k *kind) Create(_ context.Context, _ struct{}, req providersdk.CreateRequest) (providersdk.CreateResponse, error) {
-	v := k.stored(req.Config, value.NullVal(k.s.Type()))
+	entry := k.entry("create", req.Config)
+	if err := k.c.failure(entry); err != nil {
+		return providersdk.CreateResponse{}, err
+	}
+	k.c.journal.add(entry)
+	v := k.tampered(k.stored(req.Config, value.NullVal(k.s.Type())))
 	k.c.put(v)
 	return providersdk.CreateResponse{State: v}, nil
 }
 
 func (k *kind) Update(_ context.Context, _ struct{}, req providersdk.UpdateRequest) (providersdk.UpdateResponse, error) {
-	v := k.stored(req.Config, req.Prior)
+	if err := k.c.failure("update " + req.Prior.Attr("id").AsString()); err != nil {
+		return providersdk.UpdateResponse{}, err
+	}
+	k.c.journal.add(k.entry("update", req.Prior))
+	v := k.tampered(k.stored(req.Config, req.Prior))
 	k.c.put(v)
 	return providersdk.UpdateResponse{State: v}, nil
 }
 
 func (k *kind) Delete(_ context.Context, _ struct{}, req providersdk.DeleteRequest) error {
-	k.c.remove(req.State.Attr("id").AsString())
+	id := req.State.Attr("id").AsString()
+	if err := k.c.failure("delete " + id); err != nil {
+		return err
+	}
+	k.c.journal.add(k.entry("delete", req.State))
+	k.c.remove(id)
 	return nil
 }
 
-func (k *kind) ModifyPlan(_ context.Context, _ struct{}, req providersdk.ModifyPlanRequest, _ *plan.ResourcePlan) error {
+func (k *kind) ModifyPlan(_ context.Context, _ struct{}, req providersdk.ModifyPlanRequest, p *plan.ResourcePlan) error {
+	if k.c.modify != nil {
+		k.c.modify(k.name, req, p)
+	}
 	if _, named := k.s.Attributes["name"]; !named || req.Desired.IsNull() {
 		return nil
 	}
@@ -170,21 +242,26 @@ func (k *kind) UpgradeState(_ context.Context, version int64, raw []byte) (value
 // them.
 type testEnv struct {
 	iam, other *cloud
+	journal    *journal
 	opts       engine.Options
 }
 
 func newEnv(t *testing.T) *testEnv {
 	t.Helper()
+	j := &journal{}
+	// Objects created during a test are numbered from 101, after the ones
+	// tests record.
 	e := &testEnv{
-		iam:   &cloud{objects: map[string]value.Value{}, fail: map[string]error{}},
-		other: &cloud{objects: map[string]value.Value{}, fail: map[string]error{}},
+		iam:     &cloud{objects: map[string]value.Value{}, fail: map[string]error{}, next: 100, journal: j},
+		other:   &cloud{objects: map[string]value.Value{}, fail: map[string]error{}, next: 100, journal: j},
+		journal: j,
 	}
 	providers := map[string]*engine.Provider{}
 	for name, c := range map[string]*cloud{"iam": e.iam, "other": e.other} {
 		resources := map[string]providersdk.Resource[struct{}]{}
 		for typeName, s := range schemas {
 			if providerOf(typeName) == name {
-				resources[typeName] = &kind{c: c, s: s}
+				resources[typeName] = &kind{c: c, s: s, name: typeName}
 			}
 		}
 		srv, err := providersdk.NewServer(&providersdk.Provider[struct{}]{Resources: resources})

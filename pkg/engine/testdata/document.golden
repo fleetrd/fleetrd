@@ -1,5 +1,5 @@
-hash sha256:47de522f0f40452166e4d6e21c2c6ffc35a2b268cf38e56874e9b0102e2da544
-revision hmac-sha256:150f50f1df5ba33bf9bae4b37ccd386fe9f0cde7ef578992b93104b61e9003ff
+hash sha256:cf0d9c8bd1bc4f86ccf40e15574ca5c5d905f5ab1b72543415b480aaa4cbd662
+revision hmac-sha256:ed11917ea1cad901823e2e32b61589f74fbe15d76d56527284af01cec938e59c
 
 Bucket.s3.other/kept no-op
   forget: true
@@ -23,6 +23,7 @@ Policy.iam.test/read update
   tags: map{"roleName": "app", "team": "core"} -> map{"roleName": "app2", "team": "core"}
 
 Role.iam.test/app replace
+  create before delete: true
   drift: true
   drift fields: [maxSecs]
   observation: hmac-sha256:1fc8c62217cc2edc6a8c180af9a14a1481efb6827344768acf1b698d229618c3

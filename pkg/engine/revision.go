@@ -43,6 +43,11 @@ type Resource struct {
 	// recorded with the resource's state when it is applied, and keeps the
 	// object in place if the manifest is later removed.
 	Retain bool
+
+	// CreateBeforeDelete is set by the manifest's replacement policy
+	// annotation: when the resource has to be replaced, the new object is
+	// created before the old one is deleted.
+	CreateBeforeDelete bool
 }
 
 // Binding sets a field of a resource's configuration to the value of a
@@ -98,7 +103,8 @@ func NewRevision(manifests []render.Manifest, schemaOf SchemaFunc) (*Revision, e
 		}
 		r := &Resource{
 			Address: addr, Type: typeName, Name: m.Name, Source: m.Source, Schema: s, Config: cfg,
-			Retain: m.DeletionPolicy == render.DeletionPolicyRetain,
+			Retain:             m.DeletionPolicy == render.DeletionPolicyRetain,
+			CreateBeforeDelete: m.ReplacementPolicy == render.ReplacementPolicyCreateBeforeDelete,
 		}
 		rev.Resources[addr] = r
 		rev.Graph.Add(addr)

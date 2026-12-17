@@ -35,9 +35,9 @@ fleetrd will make these changes:
 - **`pkg/providersdk`**: the kit for writing providers in Go. Authors implement Read, Create, Update and Delete; the SDK plans and serves.
 - **`pkg/providerhost`**: runs provider plugins and checks what they return.
 - **`test/conformance`**: the conformance suite, which checks that a provider follows the protocol's rules.
-- **`pkg/render`**: reads resource manifests from YAML, including the bindings that set one resource's fields from another's.
+- **`pkg/render`**: reads resource manifests from YAML, including the bindings that set one resource's fields from another's, and the annotations that set what happens when a resource is removed or replaced.
 - **`pkg/graph`**: orders resources by what they depend on, and walks them in parallel.
-- **`pkg/engine`**: the engine. It checks a revision's manifests and bindings against provider schemas, builds the dependency graph, and plans: it refreshes recorded resources, resolves bindings and works out every change, including deletes for resources the revision no longer has.
+- **`pkg/engine`**: the engine. It checks a revision's manifests and bindings against provider schemas, builds the dependency graph, and plans: it refreshes recorded resources, resolves bindings and works out every change, including deletes for resources the revision no longer has. It then applies a plan: it stops if anything changed since the plan was made, makes the changes in dependency order, checks each result against the plan and records it as it lands.
 - **`pkg/diff`**: renders plans for review.
 - **`providers/mock`**: the mock provider, a separate Go module.
 - **`cmd/fleetrd`**: the CLI.
