@@ -4,7 +4,9 @@
 //
 // This is the first pass: one resource per block, unchanged attributes
 // hidden, nested maps and objects diffed key by key, and lists and sets
-// diffed by element.
+// diffed by element. Changes made outside fleetrd come first, in a section
+// of their own, so a reviewer sees what drifted before what fleetrd will do
+// about it.
 package diff
 
 import (
@@ -32,6 +34,24 @@ type Change struct {
 
 	RequiresReplace  []value.Path
 	WriteOnlyChanged []string
+
+	// CreateBeforeDelete means a replacement creates the new object before
+	// it deletes the old one.
+	CreateBeforeDelete bool
+
+	// Forget means fleetrd stops managing the resource without deleting
+	// it: its manifest was removed and either its deletion policy is
+	// Retain, or Before is null because it was already deleted outside
+	// fleetrd. Its Action is noop.
+	Forget bool
+
+	// Drift reports that the live resource no longer matches Recorded, the
+	// state fleetrd recorded when it last applied it: it was changed or
+	// deleted outside fleetrd. DriftFields names the attributes that
+	// changed; none means it was deleted.
+	Drift       bool
+	DriftFields []string
+	Recorded    value.Value
 }
 
 // Options controls rendering.
@@ -40,21 +60,41 @@ type Options struct {
 	Color bool
 }
 
-// Render writes changes for review, followed by a summary. Resources with
-// nothing to do are left out.
+// Render writes changes for review, followed by a summary. Resources that
+// drifted come first, then what fleetrd will do. Resources with nothing to
+// do are left out.
 func Render(w io.Writer, changes []Change, opts Options) error {
 	r := &renderer{color: opts.Color}
 	var b strings.Builder
 	counts := map[plan.Action]int{}
-	var shown []Change
+	forgotten := 0
+	var drifted, shown []Change
 	for _, c := range changes {
-		counts[c.Action]++
-		if c.Action != plan.ActionNoop {
+		if c.Drift {
+			drifted = append(drifted, c)
+		}
+		switch {
+		case c.Forget:
+			forgotten++
+			shown = append(shown, c)
+		case c.Action != plan.ActionNoop:
+			counts[c.Action]++
 			shown = append(shown, c)
 		}
 	}
+	if len(drifted) > 0 {
+		b.WriteString("Changed outside fleetrd since it was last applied:\n")
+		for _, c := range drifted {
+			b.WriteString("\n")
+			r.drift(&b, c)
+		}
+		b.WriteString("\n")
+	}
 	if len(shown) == 0 {
 		b.WriteString("No changes: live infrastructure matches the configuration.\n")
+		if len(drifted) > 0 {
+			b.WriteString("Applying this plan records the changes made outside fleetrd.\n")
+		}
 		_, err := io.WriteString(w, b.String())
 		return err
 	}
@@ -63,8 +103,12 @@ func Render(w io.Writer, changes []Change, opts Options) error {
 		b.WriteString("\n")
 		r.resource(&b, c)
 	}
-	fmt.Fprintf(&b, "\nPlan: %d to create, %d to update, %d to replace, %d to delete.\n",
+	fmt.Fprintf(&b, "\nPlan: %d to create, %d to update, %d to replace, %d to delete",
 		counts[plan.ActionCreate], counts[plan.ActionUpdate], counts[plan.ActionReplace], counts[plan.ActionDelete])
+	if forgotten > 0 {
+		fmt.Fprintf(&b, ", %d to forget", forgotten)
+	}
+	b.WriteString(".\n")
 	_, err := io.WriteString(w, b.String())
 	return err
 }
@@ -83,10 +127,21 @@ var headers = map[plan.Action]struct{ sym, phrase string }{
 
 func (r *renderer) resource(b *strings.Builder, c Change) {
 	h, ok := headers[c.Action]
-	if !ok {
+	switch {
+	case c.Forget:
+		h.sym, h.phrase = ".", "will be forgotten but not deleted, as its deletion policy is Retain"
+		if c.Before.IsNull() {
+			h.phrase = "will be forgotten, as it was deleted outside fleetrd"
+		}
+	case c.Action == plan.ActionReplace && c.CreateBeforeDelete:
+		h.sym, h.phrase = "+/-", "will be replaced, creating the new object first"
+	case !ok:
 		h.sym, h.phrase = "?", "has action "+c.Action.String()
 	}
-	fmt.Fprintf(b, "%s %s %s\n", r.paint(fmt.Sprintf("%3s", h.sym), h.sym), c.Address, h.phrase)
+	r.header(b, h.sym, c.Address, h.phrase)
+	if c.Forget {
+		return
+	}
 	r.replace = c.RequiresReplace
 
 	var items []item
@@ -98,6 +153,39 @@ func (r *renderer) resource(b *strings.Builder, c Change) {
 	default:
 		items = r.changed(c.Before, c.After, c.WriteOnlyChanged)
 	}
+	r.body(b, items)
+}
+
+// drift writes how a resource changed outside fleetrd: from its record to
+// how it is now.
+func (r *renderer) drift(b *strings.Builder, c Change) {
+	if c.Before.IsNull() {
+		r.header(b, "-", c.Address, "was deleted")
+		return
+	}
+	r.header(b, "~", c.Address, "was changed")
+	if !c.Recorded.IsValid() || c.Recorded.IsNull() || !c.Before.IsKnown() {
+		return
+	}
+	r.replace = nil
+	var items []item
+	for _, name := range c.DriftFields {
+		if _, ok := c.Before.Type().AttrType(name); !ok {
+			continue
+		}
+		if it, changed := r.diff(name, value.Path{}.Attr(name), c.Recorded.Attr(name), c.Before.Attr(name)); changed {
+			items = append(items, it)
+		}
+	}
+	r.body(b, items)
+}
+
+func (r *renderer) header(b *strings.Builder, sym, addr, phrase string) {
+	fmt.Fprintf(b, "%s %s %s\n", r.paint(fmt.Sprintf("%3s", sym), sym), addr, phrase)
+}
+
+// body writes a resource's items, indented under its header.
+func (r *renderer) body(b *strings.Builder, items []item) {
 	for _, line := range r.format(items) {
 		b.WriteString("      ")
 		b.WriteString(line)
@@ -415,7 +503,7 @@ func arrow(before, after []string) []string {
 	return append(out, after...)
 }
 
-var colors = map[string]string{"+": "32", "-": "31", "~": "33", "-/+": "35"}
+var colors = map[string]string{"+": "32", "-": "31", "~": "33", "-/+": "35", "+/-": "35"}
 
 func (r *renderer) paint(s, sym string) string {
 	c, ok := colors[strings.TrimSpace(sym)]

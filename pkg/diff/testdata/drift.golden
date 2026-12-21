@@ -1,0 +1,40 @@
+Changed outside fleetrd since it was last applied:
+
+  ~ Thing.mock/a was changed
+      ~ size = 2 -> 7
+      ~ tags = {
+          ~ "owner" = "platform" -> "someone"
+            # (1 unchanged element hidden)
+        }
+
+  - Thing.mock/b was deleted
+
+fleetrd will make these changes:
+
+  ~ Thing.mock/a will be updated in place
+      ~ size = 7 -> 2
+      ~ tags = {
+          ~ "owner" = "someone" -> "platform"
+            # (1 unchanged element hidden)
+        }
+        # (7 unchanged attributes hidden)
+
+  + Thing.mock/b will be created
+      + id      = (known after apply)
+      + name    = "alpha"
+      + network = {
+          cidr   = "10.0.0.0/16"
+          public = false
+        }
+      + ports   = [
+          80
+          443
+        ]
+      + size    = 2
+      + tags    = {
+          "env"   = "dev"
+          "owner" = "platform"
+        }
+      + token   = (sensitive value)
+
+Plan: 1 to create, 1 to update, 0 to replace, 0 to delete.

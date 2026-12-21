@@ -1,0 +1,11 @@
+Changed outside fleetrd since it was last applied:
+
+  - Thing.mock/lost was deleted
+
+fleetrd will make these changes:
+
+  . Thing.mock/kept will be forgotten but not deleted, as its deletion policy is Retain
+
+  . Thing.mock/lost will be forgotten, as it was deleted outside fleetrd
+
+Plan: 0 to create, 0 to update, 0 to replace, 0 to delete, 2 to forget.

@@ -132,19 +132,32 @@ func planLocal(ctx context.Context, path string, opts planOptions, stderr io.Wri
 	if err != nil {
 		return nil, err
 	}
-	var changes []diff.Change
 	for _, c := range pl.Changes {
 		report(stderr, c.Address, c.Warnings)
+	}
+	return DiffChanges(pl), nil
+}
+
+// DiffChanges returns the changes of a plan as the diff renderer shows
+// them: from the live state to the planned one.
+func DiffChanges(pl *engine.Plan) []diff.Change {
+	changes := make([]diff.Change, 0, len(pl.Changes))
+	for _, c := range pl.Changes {
 		changes = append(changes, diff.Change{
-			Address:          c.Address,
-			Action:           c.Action,
-			Before:           c.Prior,
-			After:            c.Planned,
-			RequiresReplace:  c.RequiresReplace,
-			WriteOnlyChanged: c.WriteOnlyChanged,
+			Address:            c.Address,
+			Action:             c.Action,
+			Before:             c.Observed,
+			After:              c.Planned,
+			RequiresReplace:    c.RequiresReplace,
+			WriteOnlyChanged:   c.WriteOnlyChanged,
+			CreateBeforeDelete: c.CreateBeforeDelete,
+			Forget:             c.Forget,
+			Drift:              c.Drift,
+			DriftFields:        c.DriftFields,
+			Recorded:           c.Prior,
 		})
 	}
-	return changes, nil
+	return changes
 }
 
 func configType(s *schema.Provider) value.Type {

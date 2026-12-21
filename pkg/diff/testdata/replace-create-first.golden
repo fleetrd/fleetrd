@@ -1,0 +1,8 @@
+fleetrd will make these changes:
+
++/- Thing.mock/alpha will be replaced, creating the new object first
+      ~ id   = "thing-1" -> (known after apply)
+      ~ name = "alpha" -> "beta"  # forces replacement
+        # (7 unchanged attributes hidden)
+
+Plan: 0 to create, 0 to update, 1 to replace, 0 to delete.

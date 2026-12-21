@@ -1,0 +1,10 @@
+Changed outside fleetrd since it was last applied:
+
+  ~ Thing.mock/a was changed
+      ~ network = {
+          ~ public = false -> true
+            # (1 unchanged attribute hidden)
+        }
+
+No changes: live infrastructure matches the configuration.
+Applying this plan records the changes made outside fleetrd.
