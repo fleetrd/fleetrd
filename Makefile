@@ -43,7 +43,7 @@ fuzz:
 # Rewrites golden files from current output. Review the diff before
 # committing: a changed golden file is a bug until shown otherwise.
 golden:
-	UPDATE_GOLDEN=1 $(GO) test ./pkg/plan/... ./pkg/diff/... ./test/e2e/...
+	UPDATE_GOLDEN=1 $(GO) test ./pkg/plan/... ./pkg/engine/... ./pkg/diff/... ./test/e2e/...
 	@git status --short -- '*.golden'
 
 demo: build

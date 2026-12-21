@@ -1,0 +1,13 @@
+fleetrd will make these changes:
+
+  - Thing.mock/child will be deleted
+      - id   = "thing-2"
+      - name = "child-thing"
+      - size = 1
+      - tags = {
+          "env"    = "dev"
+          "parent" = "thing-4"
+        }
+      - zone = "zone-2"
+
+Plan: 0 to create, 0 to update, 0 to replace, 1 to delete.

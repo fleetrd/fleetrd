@@ -1,5 +1,6 @@
-// Package e2e runs the real fleetrd binaries end to end. For now that is
-// fleetrd plan --local against the mock provider.
+// Package e2e runs the real fleetrd binaries end to end: fleetrd plan
+// --local against the mock provider, and the engine taking a Stack through
+// its life against the mock provider plugin.
 package e2e
 
 import (

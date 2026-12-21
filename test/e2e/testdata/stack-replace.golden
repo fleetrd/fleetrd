@@ -1,0 +1,17 @@
+fleetrd will make these changes:
+
+  ~ Thing.mock/child will be updated in place
+      ~ tags = {
+          ~ "parent" = "thing-1" -> (known after apply)
+            # (1 unchanged element hidden)
+        }
+        # (6 unchanged attributes hidden)
+
+-/+ Thing.mock/example will be replaced
+      ~ id       = "thing-1" -> (known after apply)
+      ~ name     = "example-thing" -> "example-thing-2"  # forces replacement
+      ~ password = (write-only value changed)
+      ~ zone     = "zone-1" -> (known after apply)
+        # (3 unchanged attributes hidden)
+
+Plan: 0 to create, 1 to update, 1 to replace, 0 to delete.

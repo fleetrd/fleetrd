@@ -1,0 +1,5 @@
+fleetrd will make these changes:
+
+  . Thing.mock/example will be forgotten but not deleted, as its deletion policy is Retain
+
+Plan: 0 to create, 0 to update, 0 to replace, 0 to delete, 1 to forget.

@@ -1,0 +1,7 @@
+fleetrd will make these changes:
+
+  ~ Thing.mock/example will be updated in place
+      ~ size = 3 -> 4
+        # (6 unchanged attributes hidden)
+
+Plan: 0 to create, 1 to update, 0 to replace, 0 to delete.
